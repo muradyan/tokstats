@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -102,8 +103,9 @@ def cmd_sync(args) -> int:
             urls = list(store.load().prs)
             if urls:
                 v = github.verify(urls)
-                print("%sGitHub: %d PRs known, %d checked now, %d merged with %s as the author"
-                      % (stamp, v["known"], v["checked_now"], v["merged_by_viewer"], v["viewer"]))
+                print("%sGitHub: %d PRs known, %d checked now, %d merged with %s as the author%s"
+                      % (stamp, v["known"], v["checked_now"], v["merged_by_viewer"],
+                         " or ".join(v.get("authors") or [v["viewer"]]), _from_server(v)))
         except RuntimeError as exc:
             print("%sGitHub check skipped: %s" % (stamp, exc), file=sys.stderr)
     try:
@@ -196,12 +198,59 @@ def cmd_account(args) -> int:
     prs = m.get("prs") or {}
     print("PRs: %s uploaded, %s checked by the server, %s merged with you as the author"
           % (prs.get("total") or 0, prs.get("checked") or 0, prs.get("merged") or 0))
+    if m.get("logins"):
+        print("Other GitHub logins: %s (not shown on the page)" % ", ".join(m["logins"]))
     for h in m.get("hosts") or []:
         print("  %-16s %5d days, last day %s" % (h["host"], h["days"], h["last_day"]))
     print("Linked hosts: %s" % ", ".join(t["name"] for t in m.get("tokens") or []))
     hint = server.unreadable_hint(prs)
     if hint:
         print(hint)
+    return 0
+
+
+_GITHUB_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+
+
+def cmd_logins(args) -> int:
+    from . import server
+
+    if args.action == "list":
+        logins = server.logins_list()
+        where = ("on %s" % server.server_url()) if server.linked() else "in the local report"
+        if not logins:
+            print("No other GitHub logins. `tokstats logins add LOGIN` adds one.")
+        for x in logins:
+            print("%s (its merged PRs count %s)" % (x, where))
+        return 0
+    if not args.value:
+        raise RuntimeError("give the %s" % ("code" if args.action == "prove" else "GitHub login"))
+    if args.action == "prove":
+        res = server.logins_prove(args.value, args.server)
+        print("GitHub user %s is now an account of the page of %s on %s. Its merged PRs count there."
+              % (res["login"], res.get("owner") or "?", server.server_url(args.server)))
+        return 0
+    if not _GITHUB_LOGIN.match(args.value):
+        raise RuntimeError("%r is not a valid GitHub login" % args.value)
+    if args.action == "remove":
+        logins = server.logins_remove(args.value)
+        print("removed %s; other logins now: %s" % (args.value, ", ".join(logins) or "none"))
+        return 0
+    res = server.logins_add(args.value)
+    if res["local"]:
+        print("The local report now counts the merged PRs of %s too. "
+              "This host is not linked to tokstats.dev, so no proof is necessary." % res["login"])
+        return 0
+    cmd = "tokstats logins prove %s" % res["code"]
+    if res["server"] != server.DEFAULT_SERVER:
+        cmd += " --server %s" % res["server"]
+    print("To prove that %s is your account, run this command in the next %d minutes on a computer "
+          "where gh is signed in as %s (tokstats 0.4.0 or later; that computer does not have to be linked):"
+          % (res["login"], int(res.get("expires_in") or 600) // 60, res["login"]))
+    print()
+    print("  " + cmd)
+    print()
+    print("The command makes a secret gist with the code, and deletes it after the check.")
     return 0
 
 
@@ -320,9 +369,15 @@ def cmd_verify_prs(args) -> int:
         print("No PR links in the archive.")
         return 0
     res = github.verify(urls, force=args.force)
-    print("GitHub user %s: %d PRs known, %d checked now, %d merged with you as the author, %d not readable"
-          % (res["viewer"], res["known"], res["checked_now"], res["merged_by_viewer"], res["unknown"]))
+    print("GitHub user %s: %d PRs known, %d checked now, %d merged with %s as the author, %d not readable%s"
+          % (res["viewer"], res["known"], res["checked_now"], res["merged_by_viewer"],
+             " or ".join(res.get("authors") or [res["viewer"]]), res["unknown"], _from_server(res)))
     return 0
+
+
+def _from_server(res) -> str:
+    n = res.get("from_server") or 0
+    return " (%d from the check of tokstats.dev)" % n if n else ""
 
 
 def _hook_state() -> str:
@@ -470,6 +525,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     ac = sub.add_parser("account", help="show what tokstats.dev has for you")
     ac.set_defaults(func=cmd_account)
+
+    lg = sub.add_parser("logins", help="your other GitHub accounts: their merged PRs count too")
+    lg.add_argument("action", nargs="?", default="list", choices=["list", "add", "remove", "prove"],
+                    help="list (default); add LOGIN; remove LOGIN; prove CODE (on the computer of the other account)")
+    lg.add_argument("value", nargs="?", metavar="LOGIN_OR_CODE")
+    lg.add_argument("--server", help=argparse.SUPPRESS)
+    lg.set_defaults(func=cmd_logins)
 
     ul = sub.add_parser("unlink", help="remove the link of this host to tokstats.dev")
     ul.add_argument("--delete", action="store_true", help="also delete all your data on the server")

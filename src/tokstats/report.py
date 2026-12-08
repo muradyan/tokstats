@@ -194,11 +194,12 @@ def compute(
     month_prs: Counter = Counter(_day(ds.prs[u]["ts"])[:7] for u in pr_urls if ds.prs[u].get("ts"))
     project_prs: Counter = Counter(session_project.get(ds.prs[u].get("sid"), "(unknown)") for u in pr_urls)
     ver = _pr_verification()
-    viewer = (ver.get("viewer") or "").lower()
+    other_logins = [x for x in paths.other_logins() if x.lower() != (ver.get("viewer") or "").lower()]
+    logins = {x.lower() for x in [ver.get("viewer") or ""] + other_logins if x}
     vprs = ver.get("prs") or {}
     merged = [
         u for u in pr_urls
-        if (vprs.get(u) or {}).get("merged") and ((vprs.get(u) or {}).get("author") or "").lower() == viewer
+        if (vprs.get(u) or {}).get("merged") and ((vprs.get(u) or {}).get("author") or "").lower() in logins
     ]
     checked = [u for u in pr_urls if u in vprs]
     merged_repos = {(ds.prs[u].get("repo") or "").lower() for u in merged}
@@ -338,6 +339,7 @@ def compute(
             "merged_pr_repositories": len(merged_repos) if checked else None,
             "prs_checked_on_github": len(checked),
             "github_login": ver.get("viewer"),
+            "github_other_logins": other_logins,
             "pr_create_commands": kinds["pr_create"],
             "commits": kinds["commit"],
             "projects": len(projects),
@@ -444,8 +446,10 @@ def _outcome_lines(s: Dict[str, Any]) -> List[List[str]]:
     if o["merged_prs_verified"] is not None:
         rows.append([
             "Merged PRs (verified)",
-            "%s in %s repositories (GitHub: author %s, %s of %s PRs checked)"
+            "%s in %s repositories (GitHub: author %s%s, %s of %s PRs checked)"
             % (fmt_n(o["merged_prs_verified"]), fmt_n(o["merged_pr_repositories"]), o["github_login"],
+               (" +%d other login%s" % (len(o["github_other_logins"]), "" if len(o["github_other_logins"]) == 1 else "s"))
+               if o.get("github_other_logins") else "",
                fmt_n(o["prs_checked_on_github"]), fmt_n(o["prs_worked_on"])),
         ])
     rows.append(["PRs worked on", "%s in %s repositories" % (fmt_n(o["prs_worked_on"]), fmt_n(o["pr_repositories"]))])

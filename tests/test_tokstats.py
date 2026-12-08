@@ -379,3 +379,122 @@ def test_link_upload_and_unlink(env, monkeypatch, capsys):
     assert main(["unlink", "--delete"]) == 0
     assert calls[-1][:2] == ("DELETE", "api/me")
     assert "link" not in paths.load_config()
+
+
+def _fake_gh(prs):
+    """A fake `gh`: the signed-in user is dev; `prs` maps a PR number of dev/shop to its GraphQL result."""
+    import re as _re
+
+    def gh(args, stdin=None):
+        if args[:2] == ["api", "user"]:
+            return 0, "dev\n", ""
+        if args[:2] == ["api", "graphql"]:
+            q = args[-1]
+            data = {}
+            for alias, number in _re.findall(r"(p\d+): repository\(owner: \"dev\", name: \"shop\"\) \{ pullRequest\(number: (\d+)\)", q):
+                pr = prs.get(int(number))
+                data[alias] = {"pullRequest": pr} if pr else None
+            return 0, json.dumps({"data": data}), ""
+        raise AssertionError(args)
+
+    return gh
+
+
+def test_verify_counts_other_logins_and_takes_unreadable_prs_from_the_server(env, monkeypatch, capsys):
+    from tokstats import github, server
+
+    _write_session(env, "s1", "2026-11-20")
+    archive.collect_local()
+    url = "https://github.com/dev/shop/pull/7"
+    merged_by_work = {"state": "MERGED", "merged": True, "mergedAt": "2026-11-20T10:00:00Z", "author": {"login": "Dev-Work"}}
+    monkeypatch.setattr(github, "_gh", _fake_gh({7: merged_by_work}))
+    assert github.verify([url])["merged_by_viewer"] == 0
+    assert report.compute(store.load())["outcomes"]["merged_prs_verified"] == 0
+
+    paths.save_other_logins(["dev-work"])
+    v = github.verify([url])
+    assert v["authors"] == ["dev", "dev-work"] and v["merged_by_viewer"] == 1
+    s = report.compute(store.load())
+    assert s["outcomes"]["merged_prs_verified"] == 1 and s["outcomes"]["github_other_logins"] == ["dev-work"]
+    assert main(["report"]) == 0
+    out = capsys.readouterr().out
+    assert "author dev +1 other login," in out and "dev-work" not in out
+
+    # gh cannot read the PR (a private repository of an employer): the linked host takes the server's check.
+    monkeypatch.setattr(github, "_gh", _fake_gh({}))
+    assert github.verify([url], force=True)["merged_by_viewer"] == 0
+    cfg = paths.load_config()
+    cfg["link"] = {"server": "https://t", "login": "dev", "token": "tsk_x"}
+    paths.save_config(cfg)
+    asked = []
+
+    def fake_request(method, u, body=None, token=None, timeout=60):
+        asked.append((method, u, token))
+        return {"prs": [{"url": url, "state": "MERGED", "merged": True, "author": "dev-work", "merged_at": "2026-11-20T10:00:00Z"}]}
+
+    monkeypatch.setattr(server, "_request", fake_request)
+    v = github.verify([url], force=True)
+    assert asked == [("GET", "https://t/api/prs", "tsk_x")]
+    assert v["merged_by_viewer"] == 1 and v["from_server"] == 1
+    assert paths.read_json(paths.home() / "prs.json", {})["prs"][url]["source"] == "server"
+
+
+def test_logins_add_prove_list_remove(env, monkeypatch, capsys):
+    from tokstats import github, server
+
+    # Not linked: a local list for the local report only.
+    assert main(["logins", "add", "dev-work"]) == 0
+    assert "no proof is necessary" in capsys.readouterr().out
+    assert paths.other_logins() == ["dev-work"]
+    assert main(["logins", "add", "not a login"]) == 1
+    assert main(["logins", "remove", "dev-work"]) == 0
+    assert paths.other_logins() == []
+
+    calls = []
+
+    def fake_request(method, url, body=None, token=None, timeout=60):
+        path = url.split("://", 1)[1].split("/", 1)[1]
+        calls.append((method, path, body, token))
+        if path == "api/logins" and method == "POST":
+            return {"id": "i9", "code": "tokstats-login-xyz", "file": "tokstats-link.txt", "login": body["login"], "expires_in": 600}
+        if path == "api/logins/finish":
+            return {"login": "dev-work", "owner": "dev", "logins": ["dev-work"]}
+        if path == "api/logins" and method == "GET":
+            return {"logins": ["dev-work"]}
+        if path == "api/logins/dev-work" and method == "DELETE":
+            return {"removed": "dev-work", "logins": []}
+        if path == "api/days":
+            return {"written": len(body["days"]), "logins": ["dev-work"]}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(server, "_request", fake_request)
+    cfg = paths.load_config()
+    cfg["link"] = {"server": "https://tokstats.dev", "login": "dev", "token": "tsk_x"}
+    paths.save_config(cfg)
+
+    assert main(["logins", "add", "dev-work"]) == 0
+    out = capsys.readouterr().out
+    assert "tokstats logins prove i9:tokstats-login-xyz\n" in out and "--server" not in out
+    assert calls[-1] == ("POST", "api/logins", {"login": "dev-work"}, "tsk_x")
+    assert paths.other_logins() == []  # only after the proof
+
+    # On the other computer: gh is signed in as dev-work; it needs no link.
+    gists = []
+    monkeypatch.setattr(github, "create_secret_gist", lambda f, c, d: gists.append((f, c)) or "g9")
+    monkeypatch.setattr(github, "delete_gist", lambda gid: gists.append(("deleted", gid)))
+    assert main(["logins", "prove", "bad"]) == 1
+    assert main(["logins", "prove", "i9:tokstats-login-xyz"]) == 0
+    assert "dev-work is now an account of the page of dev" in capsys.readouterr().out
+    assert gists == [("tokstats-link.txt", "tokstats-login-xyz\n"), ("deleted", "g9")]
+    assert calls[-1] == ("POST", "api/logins/finish", {"id": "i9", "gist_id": "g9"}, None)
+
+    # The next upload brings the list to the linked host.
+    _write_session(env, "s1", "2026-11-20")
+    archive.collect_local()
+    server.upload()
+    assert paths.other_logins() == ["dev-work"]
+    assert main(["logins"]) == 0
+    assert "dev-work (its merged PRs count on https://tokstats.dev)" in capsys.readouterr().out
+    assert main(["logins", "remove", "dev-work"]) == 0
+    assert calls[-1][:2] == ("DELETE", "api/logins/dev-work")
+    assert paths.other_logins() == []

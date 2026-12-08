@@ -50,6 +50,26 @@ def save_config(cfg: Dict[str, Any]) -> None:
     write_json(config_path(), cfg)
 
 
+def other_logins() -> list:
+    """The other GitHub logins of the same person (`tokstats logins`)."""
+    v = load_config().get("other_logins")
+    return [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []
+
+
+def save_other_logins(logins) -> None:
+    cfg = load_config()
+    seen, out = set(), []
+    for x in logins:
+        if x.lower() not in seen:
+            seen.add(x.lower())
+            out.append(x)
+    if out:
+        cfg["other_logins"] = out
+    else:
+        cfg.pop("other_logins", None)
+    save_config(cfg)
+
+
 def local_host_name() -> str:
     name = load_config().get("host")
     if name:

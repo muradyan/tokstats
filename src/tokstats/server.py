@@ -243,6 +243,8 @@ def upload(dry_run: bool = False, everything: bool = False) -> Dict[str, Any]:
         for key in ("prs_to_check", "not_readable", "not_readable_owners", "install_url"):
             if key in res:
                 out[key] = res[key]
+        if isinstance(res.get("logins"), list):
+            paths.save_other_logins(res["logins"])
         for r in part:
             state["%s|%s" % (r["host"], r["date"])] = _row_hash(r)
         paths.write_json(_state_path(), state)
@@ -262,7 +264,64 @@ def unreadable_hint(info: Dict[str, Any]) -> Optional[str]:
 
 
 def me() -> Dict[str, Any]:
-    return _api("GET", "/api/me")
+    res = _api("GET", "/api/me")
+    if isinstance(res.get("logins"), list):
+        paths.save_other_logins(res["logins"])
+    return res
+
+
+def server_prs() -> List[Dict[str, Any]]:
+    """The server's own PR checks for this person."""
+    return _api("GET", "/api/prs").get("prs") or []
+
+
+# ---------------------------------------------------------------- other GitHub logins
+
+
+def linked() -> bool:
+    return bool(link_config().get("token"))
+
+
+def logins_list() -> List[str]:
+    """The other logins: from the server when this host is linked, else the local list."""
+    if linked():
+        paths.save_other_logins(_api("GET", "/api/logins").get("logins") or [])
+    return paths.other_logins()
+
+
+def logins_add(login: str) -> Dict[str, Any]:
+    """Linked: get a one-time code that the other account proves with a gist.
+    Not linked: add the login to the local list (the local report only)."""
+    if not linked():
+        paths.save_other_logins(paths.other_logins() + [login])
+        return {"login": login, "local": True}
+    res = _api("POST", "/api/logins", {"login": login})
+    return {"login": res["login"], "local": False, "code": "%s:%s" % (res["id"], res["code"]),
+            "expires_in": res.get("expires_in"), "server": server_url()}
+
+
+def logins_prove(code: str, server: Optional[str] = None) -> Dict[str, Any]:
+    """On a computer where gh is signed in as the other account: prove it with a secret gist."""
+    code_id, sep, secret = code.strip().partition(":")
+    if not sep or not code_id or not secret.startswith("tokstats-login-"):
+        raise RuntimeError("the code is not valid; copy the full code from `tokstats logins add`")
+    base = server_url(server)
+    gist_id = github.create_secret_gist(
+        "tokstats-link.txt", secret + "\n", "tokstats login code for tokstats.dev (tokstats deletes this gist)"
+    )
+    try:
+        res = _request("POST", base + "/api/logins/finish", {"id": code_id, "gist_id": gist_id})
+    finally:
+        github.delete_gist(gist_id)
+    return res
+
+
+def logins_remove(login: str) -> List[str]:
+    if linked():
+        paths.save_other_logins(_api("DELETE", "/api/logins/%s" % login).get("logins") or [])
+    else:
+        paths.save_other_logins([x for x in paths.other_logins() if x.lower() != login.lower()])
+    return paths.other_logins()
 
 
 def publish(public: bool = True) -> Dict[str, Any]:

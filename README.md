@@ -185,6 +185,26 @@ tokstats publish          # make https://tokstats.dev/u/<login> public
   them to check the PRs. The page shows only counts.
 - `tokstats unlink --delete` deletes all your data on the server.
 
+### More than one GitHub account
+
+If you use a second GitHub account, for example one for work, add it to your
+page. Its merged PRs then count too:
+
+```sh
+tokstats logins add my-work-login     # on the linked computer: prints a one-time command
+tokstats logins prove <CODE>          # on a computer where gh is signed in as my-work-login
+```
+
+- `prove` makes a secret gist with the code as the other account, and deletes it
+  after the check. That computer does not have to be linked.
+- The page and its JSON do not show the other logins. Only the counts change.
+- PRs in private repositories of the other account (or of its organization)
+  count only after the owner installs the GitHub App.
+- The local report and the card count the same logins. For PRs that your own
+  `gh` cannot read, a linked computer takes the result of the server's check.
+- With no link, `tokstats logins add LOGIN` only adds the login to the local report.
+- `tokstats logins` lists the logins; `tokstats logins remove LOGIN` removes one.
+
 ## Commands
 
 | Command | What it does |
@@ -203,7 +223,8 @@ tokstats publish          # make https://tokstats.dev/u/<login> public
 | `tokstats link [--host-name NAME]` | Link this computer to your page on tokstats.dev, and upload all day rows. Needs `gh`. |
 | `tokstats upload [--dry-run] [--all]` | Send the changed day rows to tokstats.dev (`sync` does this). `--dry-run` prints them. |
 | `tokstats publish [--private]` | Make your page public (or private again). |
-| `tokstats account` | Show what tokstats.dev has for you: hosts, days, PR checks. |
+| `tokstats account` | Show what tokstats.dev has for you: hosts, days, PR checks, other logins. |
+| `tokstats logins [list\|add LOGIN\|remove LOGIN\|prove CODE]` | Your other GitHub accounts: their merged PRs count too (see [More than one GitHub account](#more-than-one-github-account)). |
 | `tokstats unlink [--delete]` | Remove the link of this computer; `--delete` also deletes all your data on the server. |
 
 ## What the report counts

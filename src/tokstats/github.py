@@ -1,7 +1,12 @@
 """Check PRs on GitHub with the GitHub CLI (``gh``).
 
 A PR counts as "merged, verified" only when GitHub says that it is merged
-and that its author is the signed-in ``gh`` user.
+and that its author is the signed-in ``gh`` user or one of the other GitHub
+logins of the same person (``tokstats logins``).
+
+When this host is linked to tokstats.dev, PRs that ``gh`` cannot read (for
+example in private repositories of an employer) take the result of the
+server's own check: the server reads them through its GitHub App.
 """
 
 from __future__ import annotations
@@ -32,6 +37,45 @@ def viewer_login() -> str:
     if code != 0 or not out.strip():
         raise RuntimeError("gh is not signed in: %s" % err.strip())
     return out.strip()
+
+
+def authors(viewer: str) -> List[str]:
+    """The signed-in gh user first, then the other logins of the person."""
+    out = [viewer]
+    for x in paths.other_logins():
+        if x.lower() not in {a.lower() for a in out}:
+            out.append(x)
+    return out
+
+
+def is_author(pr: Optional[Dict[str, Any]], logins: Iterable[str]) -> bool:
+    author = ((pr or {}).get("author") or "").lower()
+    return bool(author) and author in {x.lower() for x in logins}
+
+
+def _fill_from_server(prs: Dict[str, Any], urls: Iterable[str], now: float) -> int:
+    """Take the server's result for the PRs that gh cannot read. Return the count."""
+    if not paths.load_config().get("link", {}).get("token"):
+        return 0
+    want = {u for u in urls if (prs.get(u) or {}).get("state") == "UNKNOWN"}
+    if not want:
+        return 0
+    from . import server  # server imports this module
+
+    filled = 0
+    for p in server.server_prs():
+        url = p.get("url")
+        if url in want and p.get("state") in ("OPEN", "MERGED", "CLOSED"):
+            prs[url] = {
+                "state": p["state"],
+                "merged": bool(p.get("merged")),
+                "merged_at": p.get("merged_at"),
+                "author": p.get("author"),
+                "checked_at": now,
+                "source": "server",
+            }
+            filled += 1
+    return filled
 
 
 def parse_url(url: str) -> Optional[Tuple[str, str, int]]:
@@ -101,11 +145,19 @@ def verify(urls: Iterable[str], force: bool = False) -> Dict[str, Any]:
                 prs[url] = {"state": "UNKNOWN", "merged": False, "author": None, "checked_at": now}
             checked += 1
         paths.write_json(store_path, store)
+    from_server = 0
+    try:
+        from_server = _fill_from_server(prs, urls, now)
+    except RuntimeError:
+        pass  # the server is not reachable: the local result stays
     paths.write_json(store_path, store)
 
-    mine = [u for u in urls if (prs.get(u) or {}).get("author", "") and prs[u]["author"].lower() == login.lower()]
+    logins = authors(login)
+    mine = [u for u in urls if is_author(prs.get(u), logins)]
     return {
         "viewer": login,
+        "authors": logins,
+        "from_server": from_server,
         "checked_now": checked,
         "known": sum(1 for u in set(urls) if u in prs),
         "merged_by_viewer": sum(1 for u in set(mine) if prs[u].get("merged")),
