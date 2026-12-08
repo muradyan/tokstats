@@ -55,7 +55,7 @@ tokstats publish          # make your page public</pre>
 <h2>What goes to the server</h2>
 <p>One row for each host and day: token counts per model, active 5-minute slots, counts of sessions, prompts, commits and lines, languages, and the URLs of your PRs. Never prompts, code, file paths or project names. <code>tokstats upload --dry-run</code> shows the exact rows.</p>
 <h2>What the page shows</h2>
-<p>Merged PRs count only when tokstats.dev itself checks them on GitHub and you are the author. All other numbers are self-reported, and the page says so.</p>
+<p>Merged PRs count only when tokstats.dev itself checks them on GitHub and you are the author. If you use more than one GitHub account (for example a work account), <code>tokstats logins add</code> adds the other account after a proof with a gist, and its merged PRs count too. All other numbers are self-reported, and the page says so.</p>
 <h2>PRs in private repositories</h2>
 <p>tokstats.dev can read PRs in public repositories. For PRs in private repositories, the owner of the account or organization installs the tokstats.dev GitHub App${appUrl ? ` (<a href="${esc(appUrl)}">install</a>)` : ""}. The App can only read pull requests. The server reads only the state, the author and the merge date of the PRs that you upload, and your page shows counts, not repository names.</p>`,
   );
@@ -68,7 +68,7 @@ export function privacyPage(): string {
 <p class="lead">Draft, December 2026. tokstats.dev is a small open-source service run by one person.</p>
 <h2>What the service keeps</h2>
 <ul>
-<li>Your GitHub user id and login, from the link check.</li>
+<li>Your GitHub user id and login, from the link check. Also the id and login of each other GitHub account that you add with <code>tokstats logins add</code>. Your page does not show these other logins.</li>
 <li>The day rows that your CLI uploads (see the home page). No prompts, code, file paths or project names.</li>
 <li>The URLs of your PRs and their state on GitHub (open, merged, closed, author). The URLs include the names of the repositories, also private ones. Your page shows only counts.</li>
 <li>A hash of each host token. The server cannot read the token itself.</li>
@@ -76,7 +76,7 @@ export function privacyPage(): string {
 <h2>Who can see it</h2>
 <p>Nobody, until you run <code>tokstats publish</code>. Then your page, your card and your profile JSON are public. <code>tokstats publish --private</code> makes them private again.</p>
 <h2>Delete</h2>
-<p><code>tokstats unlink --delete</code> deletes your user, your tokens, your day rows and your PRs from the server at once. Your local archive on your computer stays.</p>
+<p><code>tokstats unlink --delete</code> deletes your user, your other logins, your tokens, your day rows and your PRs from the server at once. Your local archive on your computer stays.</p>
 <h2>Third parties</h2>
 <p>The service runs on Cloudflare Workers and Cloudflare D1. It calls the GitHub API to check gists and PRs. It has no ads, no trackers and no analytics.</p>
 <h2>The GitHub App</h2>

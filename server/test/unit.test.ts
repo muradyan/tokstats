@@ -73,6 +73,23 @@ describe("computeProfile", () => {
     expect(p.months[0].merged_prs).toBe(1);
   });
 
+  it("counts the merged PRs of the other logins of the person, and does not show them", () => {
+    const r = checkRow({
+      ...base,
+      prs: ["https://github.com/dev/shop/pull/7", "https://github.com/acme/app/pull/3", "https://github.com/acme/app/pull/4"],
+    });
+    const prs = [
+      { url: "https://github.com/dev/shop/pull/7", state: "MERGED", merged: 1, author: "dev" },
+      { url: "https://github.com/acme/app/pull/3", state: "MERGED", merged: 1, author: "Dev-Work" },
+      { url: "https://github.com/acme/app/pull/4", state: "MERGED", merged: 1, author: "someone" },
+    ];
+    expect(computeProfile("dev", [r], prs, now).outcomes.merged_prs_verified).toBe(1);
+    const p = computeProfile("dev", [r], prs, now, ["dev-work"]);
+    expect(p.outcomes.merged_prs_verified).toBe(2);
+    expect(p.outcomes.merged_pr_repositories).toBe(2);
+    expect(JSON.stringify(p)).not.toContain("dev-work");
+  });
+
   it("marks estimated tokens and days with no minutes", () => {
     const legacy = checkRow({ host: "laptop", date: "2026-10-01", legacy: true, approx_tokens: 5000, sessions: 2 });
     const p = computeProfile("dev", [legacy, checkRow(base)], [], now);

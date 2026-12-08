@@ -50,3 +50,24 @@ CREATE TABLE IF NOT EXISTS link_codes (
   host TEXT NOT NULL,
   expires INTEGER NOT NULL
 );
+
+-- Other GitHub accounts of the same person, for example a work account. Each
+-- one was proven with a gist, as for `tokstats link`. A merged PR of any of
+-- them counts for the person. The public page does not show these logins.
+CREATE TABLE IF NOT EXISTS logins (
+  github_id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  login TEXT NOT NULL COLLATE NOCASE,
+  added INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS logins_user ON logins(user_id);
+
+-- One-time codes of `tokstats logins add`: the other account proves itself
+-- with a gist that holds the code.
+CREATE TABLE IF NOT EXISTS login_codes (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  login TEXT NOT NULL,
+  expires INTEGER NOT NULL
+);

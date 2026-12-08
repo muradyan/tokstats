@@ -19,7 +19,17 @@ const gists: Record<string, any> = {};
 const prs: Record<string, any> = {
   "dev/shop#7": { state: "MERGED", merged: true, mergedAt: "2026-11-20T11:00:00Z", author: { login: "dev" } },
   "dev/shop#8": { state: "OPEN", merged: false, mergedAt: null, author: { login: "dev" } },
+  "acme/app#3": { state: "MERGED", merged: true, mergedAt: "2026-11-20T13:00:00Z", author: { login: "dev-work" } },
 };
+const githubIds: Record<string, number> = { dev: 42, mallory: 99, "dev-work": 77 };
+
+function gist(id: string, owner: string, file: string, code: string): void {
+  gists[id] = {
+    owner: { id: githubIds[owner], login: owner },
+    files: { [file]: { content: code + "\n" } },
+    created_at: new Date().toISOString(),
+  };
+}
 // A private repository: only the App token of the installation on "x" can read it.
 const privatePrs: Record<string, any> = {
   "x/y#1": { state: "MERGED", merged: true, mergedAt: "2026-11-20T12:00:00Z", author: { login: "dev" } },
@@ -130,11 +140,7 @@ async function api(method: string, path: string, body?: unknown, token?: string)
 async function link(login: string, owner: string, gistId: string): Promise<{ status: number; body: any }> {
   const start = await api("POST", "/api/link/start", { login, host: "laptop" });
   expect(start.status).toBe(200);
-  gists[gistId] = {
-    owner: { id: owner === "dev" ? 42 : 99, login: owner },
-    files: { [start.body.file]: { content: start.body.code + "\n" } },
-    created_at: new Date().toISOString(),
-  };
+  gist(gistId, owner, start.body.file, start.body.code);
   return api("POST", "/api/link/finish", { id: start.body.id, gist_id: gistId });
 }
 
@@ -234,6 +240,81 @@ describe("tokstats.dev", () => {
     expect(j.outcomes.merged_prs_verified).toBe(2);
     expect(j.outcomes.prs_not_readable).toBe(0);
     expect(j.outcomes.merged_pr_repositories).toBe(2);
+  });
+
+  it("adds another GitHub account of the person and counts its merged PRs", async () => {
+    expect((await api("POST", "/api/logins", { login: "dev" }, token)).status).toBe(400);
+    expect((await api("POST", "/api/logins", { login: "dev-work" })).status).toBe(401);
+    // The gist of a different account does not prove dev-work.
+    let start = await api("POST", "/api/logins", { login: "dev-work" }, token);
+    expect(start.status).toBe(200);
+    gist("bbbbbbbbbbbbbbbbbbbb01", "mallory", start.body.file, start.body.code);
+    expect((await api("POST", "/api/logins/finish", { id: start.body.id, gist_id: "bbbbbbbbbbbbbbbbbbbb01" })).status).toBe(403);
+    // One try for each code.
+    gist("bbbbbbbbbbbbbbbbbbbb02", "dev-work", start.body.file, start.body.code);
+    expect((await api("POST", "/api/logins/finish", { id: start.body.id, gist_id: "bbbbbbbbbbbbbbbbbbbb02" })).status).toBe(400);
+    start = await api("POST", "/api/logins", { login: "dev-work" }, token);
+    gist("bbbbbbbbbbbbbbbbbbbb03", "dev-work", start.body.file, start.body.code);
+    const fin = await api("POST", "/api/logins/finish", { id: start.body.id, gist_id: "bbbbbbbbbbbbbbbbbbbb03" });
+    expect(fin.status).toBe(200);
+    expect(fin.body).toMatchObject({ login: "dev-work", owner: "dev", logins: ["dev-work"] });
+
+    const up = await api("PUT", "/api/days", { days: [{ ...row, host: "work", prs: ["https://github.com/acme/app/pull/3"] }] }, token);
+    expect(up.body.logins).toEqual(["dev-work"]);
+    let me: any = null;
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      me = (await api("GET", "/api/me", undefined, token)).body;
+      if (me.prs.merged === 3) break;
+    }
+    expect(me.prs.merged).toBe(3);
+    expect(me.logins).toEqual(["dev-work"]);
+    const j = (await api("GET", "/u/dev.json")).body;
+    expect(j.outcomes.merged_prs_verified).toBe(3);
+    expect(JSON.stringify(j)).not.toContain("dev-work");
+    expect((await api("GET", "/u/dev")).body).not.toContain("dev-work");
+
+    const list = await api("GET", "/api/prs", undefined, token);
+    expect(list.body.prs.find((p: any) => p.url === "https://github.com/acme/app/pull/3")).toMatchObject({
+      state: "MERGED",
+      merged: true,
+      author: "dev-work",
+    });
+  });
+
+  it("links a host of the other account to the same page", async () => {
+    const r = await link("dev-work", "dev-work", "aaaaaaaaaaaaaaaaaaaa03");
+    expect(r.status).toBe(200);
+    expect(r.body.login).toBe("dev");
+    const me = await api("GET", "/api/me", undefined, r.body.token);
+    expect(me.body.login).toBe("dev");
+    expect(me.body.tokens).toHaveLength(2);
+  });
+
+  it("refuses an account that has its own page, and removes another login", async () => {
+    const start = await api("POST", "/api/logins", { login: "mallory" }, token);
+    gist("bbbbbbbbbbbbbbbbbbbb04", "mallory", start.body.file, start.body.code);
+    // mallory has no page: the first test refused the link. So the add works.
+    expect((await api("POST", "/api/logins/finish", { id: start.body.id, gist_id: "bbbbbbbbbbbbbbbbbbbb04" })).status).toBe(200);
+    expect((await api("DELETE", "/api/logins/mallory", undefined, token)).body.logins).toEqual(["dev-work"]);
+    expect((await api("DELETE", "/api/logins/mallory", undefined, token)).status).toBe(404);
+
+    const other = await link("mallory", "mallory", "aaaaaaaaaaaaaaaaaaaa04");
+    expect(other.body.login).toBe("mallory");
+    const again = await api("POST", "/api/logins", { login: "mallory" }, token);
+    gist("bbbbbbbbbbbbbbbbbbbb05", "mallory", again.body.file, again.body.code);
+    const refused = await api("POST", "/api/logins/finish", { id: again.body.id, gist_id: "bbbbbbbbbbbbbbbbbbbb05" });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toContain("own page");
+
+    expect((await api("DELETE", "/api/logins/dev-work", undefined, token)).body.logins).toEqual([]);
+    let me: any = null;
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      me = (await api("GET", "/u/dev.json")).body;
+      if (me.outcomes.merged_prs_verified === 2) break;
+    }
+    expect(me.outcomes.merged_prs_verified).toBe(2);
   });
 
   it("deletes all data of the person", async () => {

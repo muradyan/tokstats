@@ -74,7 +74,15 @@ export function streaks(days: string[], today: string): { longest: number; curre
   return { longest: best, current };
 }
 
-export function computeProfile(login: string, rows: DayRow[], prs: PrState[], now = new Date()): Profile {
+// `otherLogins`: the other GitHub accounts of the person (the logins table).
+// A merged PR of any of them counts. The profile does not show them.
+export function computeProfile(
+  login: string,
+  rows: DayRow[],
+  prs: PrState[],
+  now = new Date(),
+  otherLogins: string[] = [],
+): Profile {
   const byDate = new Map<string, DayRow[]>();
   for (const r of rows) {
     const list = byDate.get(r.date);
@@ -146,7 +154,7 @@ export function computeProfile(login: string, rows: DayRow[], prs: PrState[], no
   }
 
   // PRs: only the server's own GitHub check counts.
-  const lower = login.toLowerCase();
+  const authors = new Set([login, ...otherLogins].map((l) => l.toLowerCase()));
   const prMap = new Map(prs.map((p) => [p.url, p]));
   let merged = 0, checked = 0, notReadable = 0;
   const mergedRepos = new Set<string>();
@@ -155,7 +163,7 @@ export function computeProfile(login: string, rows: DayRow[], prs: PrState[], no
     if (!p || p.state === null) continue;
     checked += 1;
     if (p.state === "UNKNOWN") notReadable += 1;
-    if (p.merged && (p.author ?? "").toLowerCase() === lower) {
+    if (p.merged && authors.has((p.author ?? "").toLowerCase())) {
       merged += 1;
       const m = PR_URL.exec(url);
       if (m) mergedRepos.add(`${m[1]}/${m[2]}`.toLowerCase());

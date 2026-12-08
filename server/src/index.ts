@@ -102,6 +102,14 @@ async function auth(req: Request, env: Env): Promise<Auth | null> {
 
 // ---------------------------------------------------------------- profile and PR check
 
+// The other GitHub accounts of a person (`tokstats logins add`).
+async function otherLogins(env: Env, userId: number): Promise<string[]> {
+  const r = await env.DB.prepare("SELECT login FROM logins WHERE user_id = ? ORDER BY added")
+    .bind(userId)
+    .all<{ login: string }>();
+  return r.results.map((x) => x.login);
+}
+
 export async function recomputeProfile(env: Env, userId: number): Promise<Profile | null> {
   const user = await env.DB.prepare("SELECT login FROM users WHERE id = ?").bind(userId).first<{ login: string }>();
   if (!user) return null;
@@ -110,7 +118,7 @@ export async function recomputeProfile(env: Env, userId: number): Promise<Profil
     .bind(userId)
     .all<PrState>();
   const rows = days.results.map((r) => JSON.parse(r.data) as DayRow);
-  const profile = computeProfile(user.login, rows, prs.results);
+  const profile = computeProfile(user.login, rows, prs.results, new Date(), await otherLogins(env, userId));
   await env.DB.prepare("UPDATE users SET profile = ?, profile_updated = ? WHERE id = ?")
     .bind(JSON.stringify(profile), Date.now(), userId)
     .run();
@@ -187,24 +195,36 @@ async function linkFinish(req: Request, env: Env, origin: string): Promise<Respo
     throw e;
   }
   const now = Date.now();
-  // A login that GitHub gave to a new account: the old account keeps its rows
-  // under a changed login until it links again.
-  await env.DB.prepare("UPDATE users SET login = login || '~' || github_id WHERE login = ? AND github_id != ?")
-    .bind(gh.login, gh.id)
-    .run();
-  await env.DB.prepare(
-    "INSERT INTO users (github_id, login, created) VALUES (?, ?, ?) ON CONFLICT(github_id) DO UPDATE SET login = excluded.login",
+  // An account that `tokstats logins add` added to a person: the host links to that person.
+  const owner = await env.DB.prepare(
+    "SELECT u.id AS id, u.login AS login, u.public AS public FROM logins l JOIN users u ON u.id = l.user_id WHERE l.github_id = ?",
   )
-    .bind(gh.id, gh.login, now)
-    .run();
-  const user = await env.DB.prepare("SELECT id, public FROM users WHERE github_id = ?")
     .bind(gh.id)
-    .first<{ id: number; public: number }>();
+    .first<{ id: number; login: string; public: number }>();
+  let user: { id: number; login: string; public: number };
+  if (owner) {
+    await env.DB.prepare("UPDATE logins SET login = ? WHERE github_id = ?").bind(gh.login, gh.id).run();
+    user = owner;
+  } else {
+    // A login that GitHub gave to a new account: the old account keeps its rows
+    // under a changed login until it links again.
+    await env.DB.prepare("UPDATE users SET login = login || '~' || github_id WHERE login = ? AND github_id != ?")
+      .bind(gh.login, gh.id)
+      .run();
+    await env.DB.prepare(
+      "INSERT INTO users (github_id, login, created) VALUES (?, ?, ?) ON CONFLICT(github_id) DO UPDATE SET login = excluded.login",
+    )
+      .bind(gh.id, gh.login, now)
+      .run();
+    user = (await env.DB.prepare("SELECT id, login, public FROM users WHERE github_id = ?")
+      .bind(gh.id)
+      .first<{ id: number; login: string; public: number }>())!;
+  }
   const token = "tsk_" + randomToken(32);
   await env.DB.prepare("INSERT INTO tokens (hash, user_id, name, created) VALUES (?, ?, ?, ?)")
-    .bind(await sha256(token), user!.id, link.host, now)
+    .bind(await sha256(token), user.id, link.host, now)
     .run();
-  return json({ token, login: gh.login, public: !!user!.public, url: `${origin}/u/${gh.login}` });
+  return json({ token, login: user.login, public: !!user.public, url: `${origin}/u/${user.login}` });
 }
 
 async function putDays(req: Request, env: Env, a: Auth, ctx: ExecutionContext): Promise<Response> {
@@ -248,7 +268,12 @@ async function putDays(req: Request, env: Env, a: Auth, ctx: ExecutionContext): 
       }
     })(),
   );
-  return json({ written: rows.length, prs_to_check: pending?.n ?? 0, ...(await unreadable(env, a.userId)) });
+  return json({
+    written: rows.length,
+    prs_to_check: pending?.n ?? 0,
+    logins: await otherLogins(env, a.userId),
+    ...(await unreadable(env, a.userId)),
+  });
 }
 
 async function me(env: Env, a: Auth, origin: string): Promise<Response> {
@@ -258,9 +283,9 @@ async function me(env: Env, a: Auth, origin: string): Promise<Response> {
     .bind(a.userId)
     .all();
   const prs = await env.DB.prepare(
-    "SELECT COUNT(*) AS total, SUM(state IS NOT NULL) AS checked, SUM(merged = 1 AND lower(author) = lower(?)) AS merged FROM prs WHERE user_id = ?",
+    "SELECT COUNT(*) AS total, SUM(state IS NOT NULL) AS checked, SUM(merged = 1 AND (lower(author) = lower(?) OR lower(author) IN (SELECT lower(login) FROM logins WHERE user_id = ?))) AS merged FROM prs WHERE user_id = ?",
   )
-    .bind(a.login, a.userId)
+    .bind(a.login, a.userId, a.userId)
     .first();
   const tokens = await env.DB.prepare("SELECT name, created, last_used FROM tokens WHERE user_id = ? ORDER BY created")
     .bind(a.userId)
@@ -269,6 +294,7 @@ async function me(env: Env, a: Auth, origin: string): Promise<Response> {
     login: a.login,
     public: !!a.public,
     url: `${origin}/u/${a.login}`,
+    logins: await otherLogins(env, a.userId),
     hosts: hosts.results,
     prs: { ...(prs as object), ...(await unreadable(env, a.userId)) },
     tokens: tokens.results,
@@ -298,6 +324,8 @@ async function deleteMe(env: Env, a: Auth): Promise<Response> {
     env.DB.prepare("DELETE FROM days WHERE user_id = ?").bind(a.userId),
     env.DB.prepare("DELETE FROM prs WHERE user_id = ?").bind(a.userId),
     env.DB.prepare("DELETE FROM tokens WHERE user_id = ?").bind(a.userId),
+    env.DB.prepare("DELETE FROM logins WHERE user_id = ?").bind(a.userId),
+    env.DB.prepare("DELETE FROM login_codes WHERE user_id = ?").bind(a.userId),
     env.DB.prepare("DELETE FROM users WHERE id = ?").bind(a.userId),
   ]);
   return json({ deleted: true });
@@ -306,6 +334,90 @@ async function deleteMe(env: Env, a: Auth): Promise<Response> {
 async function deleteToken(env: Env, a: Auth): Promise<Response> {
   await env.DB.prepare("DELETE FROM tokens WHERE hash = ?").bind(a.hash).run();
   return json({ revoked: true });
+}
+
+// ---------------------------------------------------------------- other GitHub accounts
+
+// Step 1, on the linked host: a one-time code for the other account.
+async function loginsStart(req: Request, env: Env, a: Auth): Promise<Response> {
+  const body = await readJson(req);
+  const login = String(body?.login ?? "");
+  if (!LOGIN.test(login)) return err("login is not a valid GitHub login");
+  if (login.toLowerCase() === a.login.toLowerCase()) return err(`${login} is the main account of this page`);
+  const now = Date.now();
+  await env.DB.prepare("DELETE FROM login_codes WHERE expires < ?").bind(now).run();
+  const id = randomToken(16);
+  const code = "tokstats-login-" + randomToken(24);
+  await env.DB.prepare("INSERT INTO login_codes (id, code, user_id, login, expires) VALUES (?, ?, ?, ?, ?)")
+    .bind(id, code, a.userId, login, now + LINK_TTL_MS)
+    .run();
+  return json({ id, code, file: LINK_FILE, login, expires_in: LINK_TTL_MS / 1000 });
+}
+
+// Step 2, on a computer where gh is signed in as the other account: a secret
+// gist with the code proves the account. No host token is necessary.
+async function loginsFinish(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const body = await readJson(req);
+  const id = String(body?.id ?? "");
+  const gistId = String(body?.gist_id ?? "");
+  const lc = await env.DB.prepare("SELECT code, user_id, login, expires FROM login_codes WHERE id = ?")
+    .bind(id)
+    .first<{ code: string; user_id: number; login: string; expires: number }>();
+  if (!lc || lc.expires < Date.now()) {
+    return err("the code is not known or is too old; run `tokstats logins add` again");
+  }
+  await env.DB.prepare("DELETE FROM login_codes WHERE id = ?").bind(id).run();
+  let gh: { id: number; login: string };
+  try {
+    gh = await checkGist(env, gistId, lc.login, lc.code, lc.expires - LINK_TTL_MS);
+  } catch (e) {
+    if (e instanceof LinkError) return err(e.message, 403);
+    if (e instanceof GitHubBusy) return err(e.message, 503);
+    throw e;
+  }
+  const own = await env.DB.prepare("SELECT id FROM users WHERE github_id = ?").bind(gh.id).first<{ id: number }>();
+  if (own) {
+    return err(
+      own.id === lc.user_id
+        ? `${gh.login} is the main account of this page`
+        : `${gh.login} has its own page on tokstats.dev; run \`tokstats unlink --delete\` as ${gh.login} first`,
+      409,
+    );
+  }
+  const before = await env.DB.prepare("SELECT user_id FROM logins WHERE github_id = ?")
+    .bind(gh.id)
+    .first<{ user_id: number }>();
+  await env.DB.prepare(
+    "INSERT INTO logins (github_id, user_id, login, added) VALUES (?, ?, ?, ?) ON CONFLICT(github_id) DO UPDATE SET user_id = excluded.user_id, login = excluded.login, added = excluded.added",
+  )
+    .bind(gh.id, lc.user_id, gh.login, Date.now())
+    .run();
+  const owner = await env.DB.prepare("SELECT login FROM users WHERE id = ?").bind(lc.user_id).first<{ login: string }>();
+  ctx.waitUntil(
+    (async () => {
+      await recomputeProfile(env, lc.user_id);
+      if (before && before.user_id !== lc.user_id) await recomputeProfile(env, before.user_id);
+    })(),
+  );
+  return json({ login: gh.login, owner: owner?.login ?? null, logins: await otherLogins(env, lc.user_id) });
+}
+
+async function loginsRemove(env: Env, a: Auth, login: string, ctx: ExecutionContext): Promise<Response> {
+  const r = await env.DB.prepare("DELETE FROM logins WHERE user_id = ? AND login = ?").bind(a.userId, login).run();
+  if (!r.meta.changes) return err(`${login} is not an account of this page`, 404);
+  ctx.waitUntil(recomputeProfile(env, a.userId));
+  return json({ removed: login, logins: await otherLogins(env, a.userId) });
+}
+
+// The server's own PR checks, for the local report of the CLI: the server can
+// read private repositories of the accounts that installed the GitHub App.
+async function listPrs(env: Env, a: Auth): Promise<Response> {
+  const r = await env.DB.prepare(
+    "SELECT url, state, merged, author, merged_at FROM prs WHERE user_id = ? AND state IS NOT NULL ORDER BY url",
+  )
+    .bind(a.userId)
+    .all<{ url: string; state: string; merged: number; author: string | null; merged_at: string | null }>();
+  return json({ prs: r.results.map((p) => ({ ...p, merged: !!p.merged })) });
 }
 
 // ---------------------------------------------------------------- GitHub App
@@ -353,6 +465,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (path.startsWith("/api/")) {
     if (method === "POST" && path === "/api/link/start") return linkStart(req, env);
     if (method === "POST" && path === "/api/link/finish") return linkFinish(req, env, origin);
+    if (method === "POST" && path === "/api/logins/finish") return loginsFinish(req, env, ctx);
     const a = await auth(req, env);
     if (!a) return err("a valid host token is needed; run `tokstats link`", 401);
     if (method === "PUT" && path === "/api/days") return putDays(req, env, a, ctx);
@@ -360,6 +473,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (method === "POST" && path === "/api/me/visibility") return setVisibility(req, env, a, origin);
     if (method === "DELETE" && path === "/api/me") return deleteMe(env, a);
     if (method === "DELETE" && path === "/api/token") return deleteToken(env, a);
+    if (method === "GET" && path === "/api/prs") return listPrs(env, a);
+    if (method === "GET" && path === "/api/logins") return json({ logins: await otherLogins(env, a.userId) });
+    if (method === "POST" && path === "/api/logins") return loginsStart(req, env, a);
+    const lm = /^\/api\/logins\/([^/]+)$/.exec(path);
+    if (method === "DELETE" && lm) return loginsRemove(env, a, decodeURIComponent(lm[1]), ctx);
     return err("not found", 404);
   }
 
