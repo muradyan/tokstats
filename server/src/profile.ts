@@ -30,11 +30,6 @@ export interface Work {
   layers: [string, number][]; // layer, PRs
   cross_cutting: number; // 3 or more code layers
   with_tests: number;
-  reviewed_by_other: number;
-  merged_by_other: number;
-  reviewed_or_merged_by_other: number;
-  changes_requested: number;
-  median_hours_to_merge: number | null;
   repositories: { total: number; over_6_months: number; over_12_months: number };
   period: { from: string | null; to: string | null; months: number }; // merge dates of the merged PRs
 }
@@ -57,8 +52,7 @@ export function computeWork(merged: PrState[]): Work {
     else sizes.huge += 1;
   }
   const layers = new Map<string, number>();
-  let cross = 0, tests = 0, reviewed = 0, mergedByOther = 0, either = 0, changes = 0;
-  const hours: number[] = [];
+  let cross = 0, tests = 0;
   for (const p of withFacts) {
     let ls: string[] = [];
     try {
@@ -69,15 +63,7 @@ export function computeWork(merged: PrState[]): Work {
     for (const l of ls) layers.set(l, (layers.get(l) ?? 0) + 1);
     if (ls.filter((l) => CODE_LAYERS.has(l as never)).length >= 3) cross += 1;
     if (ls.includes("tests")) tests += 1;
-    const r = (p.reviews ?? 0) > 0;
-    const m = !!p.merged_by_other;
-    if (r) reviewed += 1;
-    if (m) mergedByOther += 1;
-    if (r || m) either += 1;
-    if ((p.changes_requested ?? 0) > 0) changes += 1;
-    if (p.hours_to_merge !== null && p.hours_to_merge !== undefined) hours.push(p.hours_to_merge);
   }
-  hours.sort((a, b) => a - b);
   // How long the person kept working in each repository: first to last merge.
   const span = new Map<string, [number, number]>();
   for (const p of merged) {
@@ -100,11 +86,6 @@ export function computeWork(merged: PrState[]): Work {
     layers: [...layers.entries()].sort((a, b) => b[1] - a[1]),
     cross_cutting: cross,
     with_tests: tests,
-    reviewed_by_other: reviewed,
-    merged_by_other: mergedByOther,
-    reviewed_or_merged_by_other: either,
-    changes_requested: changes,
-    median_hours_to_merge: hours.length ? quantile(hours, 0.5) : null,
     repositories: { total: span.size, over_6_months: months(6), over_12_months: months(12) },
     period: {
       from: first === null ? null : new Date(first).toISOString().slice(0, 10),

@@ -122,15 +122,9 @@ function pct(n: number, of: number): string {
   return of ? `${Math.round((100 * n) / of)}%` : "0%";
 }
 
-function hours(h: number | null): string {
-  if (h === null) return "unknown";
-  if (h < 1) return `${Math.round(h * 60)} min`;
-  if (h < 48) return `${Math.round(h * 10) / 10} h`;
-  return `${Math.round(h / 24)} days`;
-}
-
 // "How this person works": facts from GitHub about the merged PRs. It shows
-// all facts, also the ones that make the work look smaller.
+// all facts, also the ones that make the work look smaller. It does not show
+// reviews: AI reviews many PRs now, so a review count says little.
 export function workSection(w: Work | undefined, merged: number): string {
   if (!w || !w.prs_with_facts) return "";
   const n = w.prs_with_facts;
@@ -147,10 +141,6 @@ export function workSection(w: Work | undefined, merged: number): string {
     ["90% of merged PRs are smaller than", `${fmtN(w.lines.p90)} lines, ${fmtN(w.files.p90)} files`],
     ["Cross-cutting PRs (3 or more code layers)", `${fmtN(w.cross_cutting)} (${pct(w.cross_cutting, n)})`],
     ["PRs that change tests", `${fmtN(w.with_tests)} (${pct(w.with_tests, n)})`],
-    ["Reviewed by another person", `${fmtN(w.reviewed_by_other)} (${pct(w.reviewed_by_other, n)})`],
-    ["Merged by another person", `${fmtN(w.merged_by_other)} (${pct(w.merged_by_other, n)})`],
-    ["Changes requested by a reviewer", `${fmtN(w.changes_requested)} (${pct(w.changes_requested, n)})`],
-    ["Time from open to merge (median)", hours(w.median_hours_to_merge)],
     ["Repositories with merged PRs", fmtN(w.repositories.total)],
   ];
   // A row about a period longer than the data says nothing, so it shows only
@@ -160,7 +150,7 @@ export function workSection(w: Work | undefined, merged: number): string {
   if (covered >= 6) rows.push(["Repositories with merged PRs over 6 months", `${fmtN(w.repositories.over_6_months)} of ${fmtN(w.repositories.total)}`]);
   const max = Math.max(1, ...sizes.map(([, c]) => c));
   return `<h2>How this person works</h2>
-<p class="lead">Facts from GitHub about ${fmtN(n)}${n < merged ? ` of ${fmtN(merged)}` : ""} merged PRs${w.period?.from ? `, merged from ${esc(w.period.from)} to ${esc(w.period.to ?? "")}` : ""}. tokstats knows a PR from the Claude Code session that made it. Generated files (lock files, snapshots, vendored code) do not count. The review numbers show whether the work was done alone or with a team.</p>
+<p class="lead">Facts from GitHub about ${fmtN(n)}${n < merged ? ` of ${fmtN(merged)}` : ""} merged PRs${w.period?.from ? `, merged from ${esc(w.period.from)} to ${esc(w.period.to ?? "")}` : ""}. tokstats knows a PR from the Claude Code session that made it. Generated files (lock files, snapshots, vendored code) do not count.</p>
 <table><tr><th>Fact</th><th class="n">Value</th><th>Source</th></tr>
 ${rows.map(([k, val]) => `<tr><td>${esc(k)}</td><td class="n">${esc(val)}</td><td>${v}</td></tr>`).join("\n")}
 </table>

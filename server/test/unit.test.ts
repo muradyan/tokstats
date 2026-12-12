@@ -236,11 +236,6 @@ describe("work", () => {
     expect(w.sizes).toEqual({ tiny: 1, small: 0, medium: 1, large: 0, huge: 1 });
     expect(w.cross_cutting).toBe(1);
     expect(w.with_tests).toBe(1);
-    expect(w.reviewed_by_other).toBe(1);
-    expect(w.merged_by_other).toBe(2);
-    expect(w.reviewed_or_merged_by_other).toBe(2);
-    expect(w.changes_requested).toBe(1);
-    expect(w.median_hours_to_merge).toBe(2);
     expect(w.repositories).toEqual({ total: 1, over_6_months: 1, over_12_months: 1 });
     expect(w.period).toEqual({ from: "2025-01-01", to: "2026-03-01", months: 13.9 });
   });
@@ -248,7 +243,6 @@ describe("work", () => {
   it("is empty when no PR has facts", () => {
     const w = computeWork([]);
     expect(w.prs_with_facts).toBe(0);
-    expect(w.median_hours_to_merge).toBeNull();
     expect(w.period).toEqual({ from: null, to: null, months: 0 });
   });
 });
