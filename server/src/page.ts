@@ -1,6 +1,7 @@
 // HTML pages: the home page, the public profile, the privacy page.
 
 import { esc, fmtN, renderCard, shortTokens } from "./card";
+import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
 
 const REPO = "https://github.com/muradyan/tokstats";
@@ -22,6 +23,10 @@ td.n,th.n{text-align:right}
 .card svg{max-width:100%;height:auto}
 .label{display:inline-block;font-size:12px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
 .label.v{border-color:#1a7f37;color:#1a7f37}
+.case{border:1px solid var(--line);border-radius:8px;padding:4px 18px 8px;margin:14px 0}
+.case h3{font-size:17px;margin:12px 0 4px}
+.case .facts{color:var(--muted);font-size:14px;margin:4px 0}
+.case dt{font-weight:600;margin-top:10px}.case dd{margin:2px 0 0}.case dd p{margin:4px 0}
 .bar{height:10px;border-radius:3px;background:var(--accent);min-width:2px}
 footer{margin-top:48px;color:var(--muted);font-size:13px}
 `;
@@ -192,6 +197,7 @@ export function profilePage(p: Profile, origin: string): string {
     `<h1>${esc(p.login)}</h1>
 <p class="lead">AI coding with Claude Code · <a href="https://github.com/${esc(p.login)}">github.com/${esc(p.login)}</a> · updated ${esc(p.updated.slice(0, 10))}</p>
 <div class="card">${renderCard(p)}</div>
+${caseSection(p.cases)}
 <h2>Outcomes and activity</h2>
 <table><tr><th>Metric</th><th class="n">Value</th><th>Source</th></tr>
 ${rows.map(([k, val, lab]) => `<tr><td>${esc(k)}</td><td class="n">${val}</td><td>${lab}</td></tr>`).join("\n")}

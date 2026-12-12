@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { level, renderCard, shortTokens } from "../src/card";
 import { createVerify, generateKeyPairSync } from "node:crypto";
+import { caseSection, checkCases } from "../src/cases";
 import { appJwt, factsOf, factsQuery, prOwner, prQuery } from "../src/github";
 import { isGenerated, layersOf, prSize } from "../src/layers";
 import { computeProfile, computeWork, streaks } from "../src/profile";
@@ -244,5 +245,31 @@ describe("work", () => {
     const w = computeWork([]);
     expect(w.prs_with_facts).toBe(0);
     expect(w.period).toEqual({ from: null, to: null, months: 0 });
+  });
+});
+
+describe("case studies", () => {
+  const ok = { url: "https://github.com/dev/shop/pull/7", problem: "x".repeat(30), hard_part: "y".repeat(30), result: "z".repeat(30) };
+
+  it("checks the input", () => {
+    expect(checkCases({ cases: [ok] })[0].effort).toBeNull();
+    expect(() => checkCases({ cases: [{ ...ok, url: "https://evil.example/pull/1" }] })).toThrow(BadRow);
+    expect(() => checkCases({ cases: [ok, ok] })).toThrow(/two times/);
+    expect(() => checkCases({ cases: [{ ...ok, problem: "a".repeat(701) }] })).toThrow(/too long/);
+    expect(() => checkCases({ cases: [{ ...ok, effort: { prompts: -1 } }] })).toThrow(/effort/);
+    expect(checkCases({ cases: [{ ...ok, problem: "line\u0000 one\n\n\n\nline two is here", effort: { tests: 3, other: 9 } }] })[0]).toMatchObject({
+      problem: "line one\n\nline two is here",
+      effort: { tests: 3 },
+    });
+  });
+
+  it("escapes the text of the person", () => {
+    const html = caseSection([
+      { public: false, title: "hidden", url: null, repo: null, merged_at: "2026-11-20T00:00:00Z", lines: 10, files: 1, layers: ["api"],
+        problem: "<script>alert(1)</script> is not run", hard_part: "b".repeat(20), result: "c".repeat(20), effort: null },
+    ]);
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).not.toContain("hidden");
   });
 });

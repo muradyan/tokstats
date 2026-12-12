@@ -89,5 +89,21 @@ CREATE TABLE IF NOT EXISTS pr_facts (
   reviewers INTEGER,
   hours_to_merge REAL,
   merged_by_other INTEGER,
+  is_private INTEGER,         -- NULL (not known yet) counts as private
+  title TEXT,                 -- only for a PR in a public repository
   fetched INTEGER NOT NULL
+);
+
+-- Case studies: up to 5 merged PRs that the person selects, with their own
+-- text (self-described) and the effort from the transcripts (self-reported).
+CREATE TABLE IF NOT EXISTS cases (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  problem TEXT NOT NULL,
+  hard_part TEXT NOT NULL,
+  result TEXT NOT NULL,
+  effort TEXT,                -- JSON
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (user_id, url)
 );

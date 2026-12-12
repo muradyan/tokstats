@@ -16,9 +16,10 @@ import {
   installationAccount,
   prOwner,
 } from "./github";
+import { CaseInput, CaseStudy, Effort, MAX_CASES, checkCases } from "./cases";
 import { appPage, homePage, notFoundPage, privacyPage, profilePage } from "./page";
 import { Profile, PrState, computeProfile } from "./profile";
-import { BadRow, DayRow, MAX_ROWS, checkRow } from "./rows";
+import { BadRow, DayRow, MAX_ROWS, PR_URL, checkRow } from "./rows";
 
 export interface Env extends GitHubEnv {
   DB: D1Database;
@@ -122,6 +123,7 @@ export async function recomputeProfile(env: Env, userId: number): Promise<Profil
     .all<PrState>();
   const rows = days.results.map((r) => JSON.parse(r.data) as DayRow);
   const profile = computeProfile(user.login, rows, prs.results, new Date(), await otherLogins(env, userId));
+  profile.cases = await caseStudies(env, userId);
   await env.DB.prepare("UPDATE users SET profile = ?, profile_updated = ? WHERE id = ?")
     .bind(JSON.stringify(profile), Date.now(), userId)
     .run();
@@ -161,25 +163,14 @@ export async function verifyPrs(env: Env, limit: number, userId?: number): Promi
   return changed;
 }
 
-// Read the facts of merged PRs that have none yet (size, layers, reviews),
-// and try again after 7 days for a PR that GitHub did not give.
-export async function updateFacts(env: Env, limit: number): Promise<Set<number>> {
-  const users = new Set<number>();
-  if (!env.GITHUB_TOKEN && !appConfigured(env)) return users;
-  const now = Date.now();
-  const due = await env.DB.prepare(
-    "SELECT DISTINCT p.url AS url FROM prs p LEFT JOIN pr_facts f ON f.url = p.url WHERE p.state = 'MERGED' AND (f.url IS NULL OR (f.readable = 0 AND f.fetched < ?)) LIMIT ?",
-  )
-    .bind(now - RECHECK_UNKNOWN_MS, limit)
-    .all<{ url: string }>();
-  const urls = due.results.map((r) => r.url);
-  if (!urls.length) return users;
+// Read the facts of these PRs on GitHub and store them.
+async function storeFacts(env: Env, urls: string[], now = Date.now()): Promise<void> {
   for (let i = 0; i < urls.length; i += 100) {
     const facts = await fetchFacts(env, urls.slice(i, i + 100));
     await env.DB.batch(
       facts.map((f) =>
         env.DB.prepare(
-          "INSERT INTO pr_facts (url, readable, additions, deletions, files, generated_files, layers, reviews, changes_requested, reviewers, hours_to_merge, merged_by_other, fetched) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET readable = excluded.readable, additions = excluded.additions, deletions = excluded.deletions, files = excluded.files, generated_files = excluded.generated_files, layers = excluded.layers, reviews = excluded.reviews, changes_requested = excluded.changes_requested, reviewers = excluded.reviewers, hours_to_merge = excluded.hours_to_merge, merged_by_other = excluded.merged_by_other, fetched = excluded.fetched",
+          "INSERT INTO pr_facts (url, readable, additions, deletions, files, generated_files, layers, reviews, changes_requested, reviewers, hours_to_merge, merged_by_other, is_private, title, fetched) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET readable = excluded.readable, additions = excluded.additions, deletions = excluded.deletions, files = excluded.files, generated_files = excluded.generated_files, layers = excluded.layers, reviews = excluded.reviews, changes_requested = excluded.changes_requested, reviewers = excluded.reviewers, hours_to_merge = excluded.hours_to_merge, merged_by_other = excluded.merged_by_other, is_private = excluded.is_private, title = excluded.title, fetched = excluded.fetched",
         ).bind(
           f.url,
           f.readable ? 1 : 0,
@@ -193,11 +184,29 @@ export async function updateFacts(env: Env, limit: number): Promise<Set<number>>
           f.reviewers ?? null,
           f.hours_to_merge ?? null,
           f.merged_by_other === undefined ? null : f.merged_by_other ? 1 : 0,
+          f.is_private === undefined ? null : f.is_private ? 1 : 0,
+          f.title ?? null,
           now,
         ),
       ),
     );
   }
+}
+
+// Read the facts of merged PRs that have none yet (size, layers, reviews),
+// and try again after 7 days for a PR that GitHub did not give.
+export async function updateFacts(env: Env, limit: number): Promise<Set<number>> {
+  const users = new Set<number>();
+  if (!env.GITHUB_TOKEN && !appConfigured(env)) return users;
+  const now = Date.now();
+  const due = await env.DB.prepare(
+    "SELECT DISTINCT p.url AS url FROM prs p LEFT JOIN pr_facts f ON f.url = p.url WHERE p.state = 'MERGED' AND (f.url IS NULL OR (f.readable = 0 AND f.fetched < ?)) LIMIT ?",
+  )
+    .bind(now - RECHECK_UNKNOWN_MS, limit)
+    .all<{ url: string }>();
+  const urls = due.results.map((r) => r.url);
+  if (!urls.length) return users;
+  await storeFacts(env, urls, now);
   // The users who uploaded these PRs get a new profile.
   for (let i = 0; i < urls.length; i += 90) {
     const part = urls.slice(i, i + 90);
@@ -371,9 +380,79 @@ async function setVisibility(req: Request, env: Env, a: Auth, origin: string): P
   return json({ public: body.public, url: `${origin}/u/${a.login}` });
 }
 
+// ---------------------------------------------------------------- case studies
+
+async function caseStudies(env: Env, userId: number): Promise<CaseStudy[]> {
+  const r = await env.DB.prepare(
+    "SELECT c.url AS url, c.problem AS problem, c.hard_part AS hard_part, c.result AS result, c.effort AS effort, p.merged_at AS merged_at, f.additions AS additions, f.deletions AS deletions, f.files AS files, f.layers AS layers, f.is_private AS is_private, f.title AS title FROM cases c LEFT JOIN prs p ON p.user_id = c.user_id AND p.url = c.url LEFT JOIN pr_facts f ON f.url = c.url AND f.readable = 1 WHERE c.user_id = ? ORDER BY c.position",
+  )
+    .bind(userId)
+    .all<Record<string, any>>();
+  return r.results.map((c) => {
+    const pub = c.is_private === 0; // not known yet: private
+    const m = PR_URL.exec(c.url);
+    return {
+      public: pub,
+      title: pub ? c.title ?? null : null,
+      url: pub ? c.url : null,
+      repo: pub && m ? `${m[1]}/${m[2]}` : null,
+      merged_at: c.merged_at ?? null,
+      lines: c.files === null || c.files === undefined ? null : (c.additions ?? 0) + (c.deletions ?? 0),
+      files: c.files ?? null,
+      layers: c.layers ? (JSON.parse(c.layers) as string[]) : [],
+      problem: c.problem,
+      hard_part: c.hard_part,
+      result: c.result,
+      effort: c.effort ? (JSON.parse(c.effort) as Effort) : null,
+    };
+  });
+}
+
+async function getCases(env: Env, a: Auth): Promise<Response> {
+  const r = await env.DB.prepare(
+    "SELECT url, problem, hard_part, result, effort FROM cases WHERE user_id = ? ORDER BY position",
+  )
+    .bind(a.userId)
+    .all<Record<string, any>>();
+  return json({
+    max: MAX_CASES,
+    cases: r.results.map((c) => ({ ...c, effort: c.effort ? JSON.parse(c.effort) : null })),
+  });
+}
+
+// Replace the list of case studies. Each PR must be a merged PR of the person,
+// as the server's own GitHub check says.
+async function putCases(req: Request, env: Env, a: Auth): Promise<Response> {
+  const cases: CaseInput[] = checkCases(await readJson(req));
+  const authors = [a.login, ...(await otherLogins(env, a.userId))].map((l) => l.toLowerCase());
+  for (const [i, c] of cases.entries()) {
+    const p = await env.DB.prepare("SELECT merged, author FROM prs WHERE user_id = ? AND url = ?")
+      .bind(a.userId, c.url)
+      .first<{ merged: number; author: string | null }>();
+    if (!p) return err(`case ${i}: the server does not know this PR; run \`tokstats upload\` first`);
+    if (!p.merged || !authors.includes((p.author ?? "").toLowerCase())) {
+      return err(`case ${i}: the PR is not a merged PR with you as the author`);
+    }
+  }
+  const now = Date.now();
+  // Fresh facts for these PRs: the server must know if the repository is public.
+  if (cases.length) await storeFacts(env, cases.map((c) => c.url), now);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM cases WHERE user_id = ?").bind(a.userId),
+    ...cases.map((c, i) =>
+      env.DB.prepare(
+        "INSERT INTO cases (user_id, url, position, problem, hard_part, result, effort, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).bind(a.userId, c.url, i, c.problem, c.hard_part, c.result, c.effort ? JSON.stringify(c.effort) : null, now),
+    ),
+  ]);
+  const profile = await recomputeProfile(env, a.userId);
+  return json({ cases: profile?.cases ?? [] });
+}
+
 async function deleteMe(env: Env, a: Auth): Promise<Response> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM days WHERE user_id = ?").bind(a.userId),
+    env.DB.prepare("DELETE FROM cases WHERE user_id = ?").bind(a.userId),
     env.DB.prepare("DELETE FROM prs WHERE user_id = ?").bind(a.userId),
     // Facts of PRs that no other person uploaded.
     env.DB.prepare("DELETE FROM pr_facts WHERE url NOT IN (SELECT url FROM prs WHERE user_id != ?)").bind(a.userId),
@@ -547,6 +626,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (method === "DELETE" && path === "/api/me") return deleteMe(env, a);
     if (method === "DELETE" && path === "/api/token") return deleteToken(env, a);
     if (method === "GET" && path === "/api/prs") return listPrs(env, a);
+    if (method === "GET" && path === "/api/cases") return getCases(env, a);
+    if (method === "PUT" && path === "/api/cases") return putCases(req, env, a);
     if (method === "GET" && path === "/api/logins") return json({ logins: await otherLogins(env, a.userId) });
     if (method === "POST" && path === "/api/logins") return loginsStart(req, env, a);
     const lm = /^\/api\/logins\/([^/]+)$/.exec(path);

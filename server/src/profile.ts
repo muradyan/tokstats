@@ -1,5 +1,6 @@
 // Combine the day rows of all hosts of a person into one profile.
 
+import { CaseStudy } from "./cases";
 import { CODE_LAYERS } from "./layers";
 import { DayRow, PR_URL, decodeSlots, popcount } from "./rows";
 
@@ -133,6 +134,7 @@ export interface Profile {
   models: [string, number][];
   months: { month: string; active_days: number; tokens: number; merged_prs: number }[];
   work: Work;
+  cases: CaseStudy[];
 }
 
 const DAY_MS = 86400_000;
@@ -302,5 +304,6 @@ export function computeProfile(
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([m, v]) => ({ month: m, ...v })),
     work: computeWork(mergedPrs),
+    cases: [],
   };
 }

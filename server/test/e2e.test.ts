@@ -18,7 +18,7 @@ let dir = "";
 const gists: Record<string, any> = {};
 const prs: Record<string, any> = {
   "dev/shop#7": {
-    state: "MERGED", merged: true, mergedAt: "2026-11-20T11:00:00Z", author: { login: "dev" },
+    state: "MERGED", merged: true, mergedAt: "2026-11-20T11:00:00Z", author: { login: "dev" }, title: "Orders: split the checkout into steps",
     createdAt: "2026-11-19T11:00:00Z", mergedBy: { login: "rev1" }, additions: 5120, deletions: 40, changedFiles: 4,
     files: { nodes: [
       { path: "db/migrations/0042_orders.sql", additions: 30, deletions: 0 },
@@ -46,7 +46,7 @@ function gist(id: string, owner: string, file: string, code: string): void {
 }
 // A private repository: only the App token of the installation on "x" can read it.
 const privatePrs: Record<string, any> = {
-  "x/y#1": { state: "MERGED", merged: true, mergedAt: "2026-11-20T12:00:00Z", author: { login: "dev" } },
+  "x/y#1": { state: "MERGED", merged: true, mergedAt: "2026-11-20T12:00:00Z", author: { login: "dev" }, title: "Secret project title" },
 };
 const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const appPem = appKey.privateKey.export({ type: "pkcs1", format: "pem" }).toString();
@@ -86,11 +86,11 @@ function startGitHub(): Promise<number> {
         const auth = req.headers.authorization ?? "";
         const q: string = JSON.parse(body).query;
         const data: Record<string, any> = {};
-        for (const x of q.matchAll(/(p\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)/g)) {
+        for (const x of q.matchAll(/(p\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ (?:isPrivate )?pullRequest\(number: (\d+)\)/g)) {
           const key = `${x[2]}/${x[3]}#${x[4]}`;
           const inst = installs.find((i) => i.account.login === x[2]);
           const pr = prs[key] ?? (inst && auth === `Bearer inst-${inst.id}` ? privatePrs[key] : undefined);
-          data[x[1]] = pr ? { pullRequest: pr } : null;
+          data[x[1]] = pr ? { isPrivate: !prs[key], pullRequest: pr } : null;
         }
         return res.end(JSON.stringify({ data }));
       }
@@ -283,6 +283,40 @@ describe("tokstats.dev", () => {
     expect(j.outcomes.merged_prs_verified).toBe(2);
     expect(j.outcomes.prs_not_readable).toBe(0);
     expect(j.outcomes.merged_pr_repositories).toBe(2);
+  });
+
+  it("keeps case studies of merged PRs, and hides private ones", async () => {
+    const story = {
+      problem: "Checkout failed for large carts because one request did everything.",
+      hard_part: "Moving the data without downtime, while old clients still called the old API.",
+      result: "Checkout errors went from 2% to almost zero; the new steps are tested.",
+    };
+    const pub = "https://github.com/dev/shop/pull/7";
+    const priv = "https://github.com/x/y/pull/1";
+    // refused: an open PR, a short text, too many
+    expect((await api("PUT", "/api/cases", { cases: [{ url: "https://github.com/dev/shop/pull/8", ...story }] }, token)).status).toBe(400);
+    expect((await api("PUT", "/api/cases", { cases: [{ url: pub, ...story, result: "ok" }] }, token)).status).toBe(400);
+    expect((await api("PUT", "/api/cases", { cases: Array(6).fill({ url: pub, ...story }) }, token)).status).toBe(400);
+    const r = await api(
+      "PUT",
+      "/api/cases",
+      { cases: [{ url: pub, ...story, effort: { minutes: 150, prompts: 12, tool_calls: 80, tests: 6, sessions: 1 } }, { url: priv, ...story }] },
+      token,
+    );
+    expect(r.status).toBe(200);
+    expect(r.body.cases[0]).toMatchObject({ public: true, title: "Orders: split the checkout into steps", repo: "dev/shop", lines: 160, files: 3 });
+    expect(r.body.cases[1]).toMatchObject({ public: false, title: null, url: null, repo: null });
+    const page = await api("GET", "/u/dev");
+    expect(page.body).toContain("Case studies");
+    expect(page.body).toContain("Orders: split the checkout into steps");
+    expect(page.body).toContain("2.5 active hours");
+    expect(page.body).toContain("a PR in a private repository");
+    const all = page.body + JSON.stringify((await api("GET", "/u/dev.json")).body);
+    expect(all).not.toContain("Secret project title");
+    expect(all).not.toContain("x/y");
+    expect((await api("GET", "/api/cases", undefined, token)).body.cases).toHaveLength(2);
+    expect((await api("PUT", "/api/cases", { cases: [{ url: pub, ...story }] }, token)).status).toBe(200);
+    expect((await api("GET", "/u/dev.json")).body.cases).toHaveLength(1);
   });
 
   it("adds another GitHub account of the person and counts its merged PRs", async () => {

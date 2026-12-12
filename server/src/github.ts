@@ -274,6 +274,8 @@ export interface PrFacts extends Partial<PrSize> {
   reviewers?: number; // other people who reviewed
   hours_to_merge?: number | null;
   merged_by_other?: boolean; // another person merged the PR
+  is_private?: boolean;
+  title?: string | null; // only for a PR in a public repository
 }
 
 export function factsQuery(urls: string[]): string {
@@ -282,8 +284,8 @@ export function factsQuery(urls: string[]): string {
     if (!m) throw new Error("not a PR URL: " + u);
     const [, owner, name, num] = m;
     return (
-      `p${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${parseInt(num, 10)}) { ` +
-      `additions deletions changedFiles createdAt mergedAt author { login } mergedBy { login } ` +
+      `p${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { isPrivate pullRequest(number: ${parseInt(num, 10)}) { ` +
+      `title additions deletions changedFiles createdAt mergedAt author { login } mergedBy { login } ` +
       `files(first: 100) { nodes { path additions deletions } } ` +
       `reviews(first: 100) { nodes { state author { login } } } } }`
     );
@@ -291,8 +293,10 @@ export function factsQuery(urls: string[]): string {
   return `query { ${parts.join(" ")} }`;
 }
 
-export function factsOf(url: string, pr: any): PrFacts {
+export function factsOf(url: string, pr: any, isPrivate: boolean | undefined = true): PrFacts {
   if (!pr) return { url, readable: false };
+  // A repository that GitHub does not say is public counts as private.
+  const priv = isPrivate !== false;
   const size = prSize(pr, pr.files?.nodes ?? []);
   const author = (pr.author?.login ?? "").toLowerCase();
   const reviews = (pr.reviews?.nodes ?? []).filter(
@@ -307,6 +311,8 @@ export function factsOf(url: string, pr: any): PrFacts {
     reviews: reviews.length,
     changes_requested: reviews.filter((r: any) => r.state === "CHANGES_REQUESTED").length,
     reviewers: new Set(reviews.map((r: any) => r.author.login.toLowerCase())).size,
+    is_private: priv,
+    title: priv ? null : typeof pr.title === "string" ? pr.title.slice(0, 300) : null,
     merged_by_other: !!pr.mergedBy?.login && pr.mergedBy.login.toLowerCase() !== author,
     hours_to_merge: Number.isFinite(created) && Number.isFinite(merged) ? Math.round(((merged - created) / 3600_000) * 10) / 10 : null,
   };
@@ -324,6 +330,6 @@ export async function fetchFacts(env: GitHubEnv, urls: string[]): Promise<PrFact
     });
     if (!res.ok) throw new Error(`GitHub GraphQL answered ${res.status}`);
     const data = ((await res.json()) as { data?: Record<string, any> }).data ?? {};
-    return part.map((url, i) => factsOf(url, data[`p${i}`]?.pullRequest));
+    return part.map((url, i) => factsOf(url, data[`p${i}`]?.pullRequest, data[`p${i}`]?.isPrivate));
   });
 }
