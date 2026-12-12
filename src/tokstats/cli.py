@@ -209,6 +209,42 @@ def cmd_account(args) -> int:
     return 0
 
 
+def cmd_case(args) -> int:
+    from . import cases, server
+
+    if args.action == "list":
+        found = cases.current()
+        if not found:
+            print("No case studies yet. `tokstats case candidates` lists good PRs; "
+                  "`tokstats case add URL` adds one.")
+        for i, c in enumerate(found, 1):
+            print("%d. %s" % (i, c["url"]))
+            print("   %s" % c["problem"][:100].replace("\n", " "))
+        return 0
+    if args.action == "candidates":
+        found = cases.candidates(args.limit)
+        if not found:
+            print("No merged PRs with facts yet. The server reads them every hour.")
+        for c in found:
+            print("%s  %5d lines  %3d files  %s" % (c["url"], c["lines"], c["files"], ", ".join(c["layers"])))
+        if found:
+            print("\nAdd one with `tokstats case add URL`.")
+        return 0
+    if not args.url:
+        raise RuntimeError("give the URL of the PR")
+    if args.action == "remove":
+        left = cases.remove(args.url)
+        print("removed; %d case studies left" % len(left))
+        return 0
+    story = None
+    if args.problem or args.hard_part or args.result:
+        story = {"problem": args.problem or "", "hard_part": args.hard_part or "", "result": args.result or ""}
+    saved = cases.add(args.url, use_ai=not args.no_ai, story=story, yes=args.yes)
+    print("Saved. Your page has %d case studies: %s/u/%s"
+          % (len(saved), server.server_url(), server.link_config().get("login", "")))
+    return 0
+
+
 _GITHUB_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 
 
@@ -532,6 +568,18 @@ def build_parser() -> argparse.ArgumentParser:
     lg.add_argument("value", nargs="?", metavar="LOGIN_OR_CODE")
     lg.add_argument("--server", help=argparse.SUPPRESS)
     lg.set_defaults(func=cmd_logins)
+
+    cs = sub.add_parser("case", help="case studies on your tokstats.dev page: up to 5 merged PRs with a story")
+    cs.add_argument("action", nargs="?", default="list", choices=["list", "candidates", "add", "remove"],
+                    help="list (default); candidates; add URL; remove URL")
+    cs.add_argument("url", nargs="?", metavar="PR_URL")
+    cs.add_argument("--no-ai", action="store_true", help="do not ask Claude for a draft; write the text yourself")
+    cs.add_argument("--yes", action="store_true", help="no editor and no question: send the text as it is")
+    cs.add_argument("--problem", help="the text of the problem (with --hard-part and --result: no draft)")
+    cs.add_argument("--hard-part", help="the text of the difficult part")
+    cs.add_argument("--result", help="the text of the result")
+    cs.add_argument("--limit", type=int, default=15, help="candidates: how many (default 15)")
+    cs.set_defaults(func=cmd_case)
 
     ul = sub.add_parser("unlink", help="remove the link of this host to tokstats.dev")
     ul.add_argument("--delete", action="store_true", help="also delete all your data on the server")

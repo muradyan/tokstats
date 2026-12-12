@@ -205,6 +205,34 @@ tokstats logins prove <CODE>          # on a computer where gh is signed in as m
 - With no link, `tokstats logins add LOGIN` only adds the login to the local report.
 - `tokstats logins` lists the logins; `tokstats logins remove LOGIN` removes one.
 
+## Case studies on your page
+
+An interviewer wants to see how difficult your work was. Your page can show up
+to 5 merged PRs as case studies. Each one joins three sources, and the page
+labels each one:
+
+- **verified:** size, layers and merge date, from GitHub;
+- **self-reported:** the effort with Claude Code (active time, prompts, tool
+  calls, test runs), from your transcripts;
+- **self-described:** a short story: the problem, the difficult part, the result.
+
+```sh
+tokstats case candidates          # merged PRs with many layers first
+tokstats case add <PR-URL>        # Claude writes a draft; you edit it; then it is sent
+tokstats case list
+tokstats case remove <PR-URL>
+```
+
+- The draft needs no API key. tokstats runs your own Claude Code
+  (`claude -p`, no tools, no saved session). The input is your prompts and
+  Claude's text answers in the session that made the PR, plus the PR title and
+  description. This goes only to Claude, as in the session itself.
+- Nothing goes to tokstats.dev before you edit the text and confirm.
+  `--no-ai` skips the draft, and you write the text yourself.
+- For a PR in a private repository, the page never shows the title, the
+  repository or the link. The draft names no company, product or internal
+  system, but read it before you confirm.
+
 ## Commands
 
 | Command | What it does |
@@ -224,6 +252,7 @@ tokstats logins prove <CODE>          # on a computer where gh is signed in as m
 | `tokstats upload [--dry-run] [--all]` | Send the changed day rows to tokstats.dev (`sync` does this). `--dry-run` prints them. |
 | `tokstats publish [--private]` | Make your page public (or private again). |
 | `tokstats account` | Show what tokstats.dev has for you: hosts, days, PR checks, other logins. |
+| `tokstats case [list\|candidates\|add URL\|remove URL]` | Case studies on your page (see [Case studies on your page](#case-studies-on-your-page)). |
 | `tokstats logins [list\|add LOGIN\|remove LOGIN\|prove CODE]` | Your other GitHub accounts: their merged PRs count too (see [More than one GitHub account](#more-than-one-github-account)). |
 | `tokstats unlink [--delete]` | Remove the link of this computer; `--delete` also deletes all your data on the server. |
 

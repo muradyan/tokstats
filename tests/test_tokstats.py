@@ -498,3 +498,73 @@ def test_logins_add_prove_list_remove(env, monkeypatch, capsys):
     assert main(["logins", "remove", "dev-work"]) == 0
     assert calls[-1][:2] == ("DELETE", "api/logins/dev-work")
     assert paths.other_logins() == []
+
+
+def test_case_effort_and_excerpt_use_only_the_work_for_the_pr(env):
+    from tokstats import cases
+
+    _write_session(env, "s1", "2026-11-20")
+    archive.collect_local()
+    ds = store.load()
+    url = "https://github.com/dev/shop/pull/7"
+    e = cases.effort(ds, url)
+    assert e == {"minutes": 5, "prompts": 1, "tool_calls": 2, "tests": 1, "sessions": 1}
+    text = cases.excerpt(ds, url)
+    assert "ME: add a checkout page" in text and "CLAUDE: ok" in text
+    assert "local-command" not in text and "pytest" not in text  # no tool calls, no meta lines
+
+
+def test_case_draft_file_round_trip_and_checks():
+    from tokstats import cases
+
+    story = {"problem": "p" * 30, "hard_part": "h" * 30, "result": "r\n\nsecond paragraph here"}
+    text = cases.to_file_text("https://github.com/dev/shop/pull/7", "Title", story)
+    assert cases.from_file_text(text + "\n# a comment\n") == story
+    cases.check_story(story)
+    with pytest.raises(RuntimeError, match="The result has"):
+        cases.check_story(dict(story, result="short"))
+
+
+def test_case_add_asks_claude_and_sends_the_story(env, monkeypatch, capsys):
+    import subprocess
+
+    from tokstats import cases, server
+
+    _write_session(env, "s1", "2026-11-20")
+    archive.collect_local()
+    url = "https://github.com/dev/shop/pull/7"
+    paths.save_config(dict(paths.load_config(), link={"server": "https://t", "login": "dev", "token": "tsk_x"}))
+    sent = []
+
+    def fake_api(method, path, body=None, auth=True):
+        if path == "/api/prs":
+            return {"prs": [{"url": url, "state": "MERGED", "merged": True, "author": "dev", "facts": None}]}
+        if path == "/api/cases" and method == "GET":
+            return {"cases": []}
+        sent.append(body)
+        return {"cases": body["cases"]}
+
+    claude_input = []
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "claude":
+            claude_input.append((cmd, kw["input"]))
+            out = json.dumps({"problem": "Checkout was one slow request for big carts.",
+                              "hard_part": "Splitting it without breaking old clients.",
+                              "result": "Checkout got reliable and is tested now."})
+            return subprocess.CompletedProcess(cmd, 0, "Here it is:\n" + out, "")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"title": "Split checkout", "body": "desc"}), "")
+
+    monkeypatch.setattr(server, "_api", fake_api)
+    monkeypatch.setattr(subprocess, "run", fake_run)  # claude -p and gh pr view
+    assert main(["case", "add", url, "--yes"]) == 0
+    cmd, prompt = claude_input[0]
+    assert "--no-session-persistence" in cmd and cmd[cmd.index("--tools") + 1] == ""
+    assert "ME: add a checkout page" in prompt and "PR title: Split checkout" in prompt
+    case = sent[0]["cases"][0]
+    assert case["url"] == url and case["problem"].startswith("Checkout was one slow")
+    assert case["effort"]["prompts"] == 1
+    assert "Saved. Your page has 1 case studies" in capsys.readouterr().out
+    # a PR that is not a merged PR of the person is refused before anything is sent
+    assert main(["case", "add", "https://github.com/dev/shop/pull/99", "--yes"]) == 1
+    assert len(sent) == 1
