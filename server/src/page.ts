@@ -1,7 +1,7 @@
 // HTML pages: the home page, the public profile, the privacy page.
 
 import { esc, fmtN, renderCard, shortTokens } from "./card";
-import { Profile } from "./profile";
+import { Profile, Work } from "./profile";
 
 const REPO = "https://github.com/muradyan/tokstats";
 
@@ -22,6 +22,7 @@ td.n,th.n{text-align:right}
 .card svg{max-width:100%;height:auto}
 .label{display:inline-block;font-size:12px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
 .label.v{border-color:#1a7f37;color:#1a7f37}
+.bar{height:10px;border-radius:3px;background:var(--accent);min-width:2px}
 footer{margin-top:48px;color:var(--muted);font-size:13px}
 `;
 
@@ -104,6 +105,76 @@ export function notFoundPage(): string {
   return layout("tokstats · not found", `<h1>Not found</h1><p class="lead">There is no public page here.</p>`);
 }
 
+const LAYER_NAMES: Record<string, string> = {
+  backend: "Backend code",
+  api: "API",
+  ui: "UI",
+  tests: "Tests",
+  infrastructure: "Infrastructure and CI",
+  database: "Database and migrations",
+  auth: "Auth and security",
+  mobile: "Mobile",
+  docs: "Docs",
+  config: "Config",
+};
+
+function pct(n: number, of: number): string {
+  return of ? `${Math.round((100 * n) / of)}%` : "0%";
+}
+
+function hours(h: number | null): string {
+  if (h === null) return "unknown";
+  if (h < 1) return `${Math.round(h * 60)} min`;
+  if (h < 48) return `${Math.round(h * 10) / 10} h`;
+  return `${Math.round(h / 24)} days`;
+}
+
+// "How this person works": facts from GitHub about the merged PRs. It shows
+// all facts, also the ones that make the work look smaller.
+export function workSection(w: Work | undefined, merged: number): string {
+  if (!w || !w.prs_with_facts) return "";
+  const n = w.prs_with_facts;
+  const v = `<span class="label v">verified on GitHub</span>`;
+  const sizes: [string, number][] = [
+    ["under 10 lines", w.sizes.tiny],
+    ["10–99", w.sizes.small],
+    ["100–499", w.sizes.medium],
+    ["500–1,999", w.sizes.large],
+    ["2,000 or more", w.sizes.huge],
+  ];
+  const rows: [string, string][] = [
+    ["Size of a merged PR (median)", `${fmtN(w.lines.median)} lines, ${fmtN(w.files.median)} files`],
+    ["90% of merged PRs are smaller than", `${fmtN(w.lines.p90)} lines, ${fmtN(w.files.p90)} files`],
+    ["Cross-cutting PRs (3 or more code layers)", `${fmtN(w.cross_cutting)} (${pct(w.cross_cutting, n)})`],
+    ["PRs that change tests", `${fmtN(w.with_tests)} (${pct(w.with_tests, n)})`],
+    ["Reviewed by another person", `${fmtN(w.reviewed_by_other)} (${pct(w.reviewed_by_other, n)})`],
+    ["Merged by another person", `${fmtN(w.merged_by_other)} (${pct(w.merged_by_other, n)})`],
+    ["Changes requested by a reviewer", `${fmtN(w.changes_requested)} (${pct(w.changes_requested, n)})`],
+    ["Time from open to merge (median)", hours(w.median_hours_to_merge)],
+    ["Repositories with merged PRs", fmtN(w.repositories.total)],
+  ];
+  // A row about a period longer than the data says nothing, so it shows only
+  // when the merged PRs cover that period.
+  const covered = w.period?.months ?? 0;
+  if (covered >= 12) rows.push(["Repositories with merged PRs over 12 months", `${fmtN(w.repositories.over_12_months)} of ${fmtN(w.repositories.total)}`]);
+  if (covered >= 6) rows.push(["Repositories with merged PRs over 6 months", `${fmtN(w.repositories.over_6_months)} of ${fmtN(w.repositories.total)}`]);
+  const max = Math.max(1, ...sizes.map(([, c]) => c));
+  return `<h2>How this person works</h2>
+<p class="lead">Facts from GitHub about ${fmtN(n)}${n < merged ? ` of ${fmtN(merged)}` : ""} merged PRs${w.period?.from ? `, merged from ${esc(w.period.from)} to ${esc(w.period.to ?? "")}` : ""}. tokstats knows a PR from the Claude Code session that made it. Generated files (lock files, snapshots, vendored code) do not count. The review numbers show whether the work was done alone or with a team.</p>
+<table><tr><th>Fact</th><th class="n">Value</th><th>Source</th></tr>
+${rows.map(([k, val]) => `<tr><td>${esc(k)}</td><td class="n">${esc(val)}</td><td>${v}</td></tr>`).join("\n")}
+</table>
+<h2>Size of merged PRs</h2>
+<table><tr><th>Lines changed</th><th class="n">PRs</th><th></th></tr>
+${sizes.map(([k, c]) => `<tr><td>${esc(k)}</td><td class="n">${fmtN(c)} (${pct(c, n)})</td><td style="width:45%"><div class="bar" style="width:${Math.round((100 * c) / max)}%"></div></td></tr>`).join("\n")}
+</table>
+<h2>Layers that the merged PRs change</h2>
+<table><tr><th>Layer</th><th class="n">PRs</th><th></th></tr>
+${w.layers.map(([k, c]) => `<tr><td>${esc(LAYER_NAMES[k] ?? k)}</td><td class="n">${fmtN(c)} (${pct(c, n)})</td><td style="width:45%"><div class="bar" style="width:${Math.round((100 * c) / n)}%"></div></td></tr>`).join("\n")}
+</table>
+<p class="lead">A PR can change more than one layer. The server sorts the file paths into layers and does not keep the paths.</p>`;
+}
+
 export function profilePage(p: Profile, origin: string): string {
   const o = p.outcomes;
   const a = p.activity;
@@ -136,6 +207,7 @@ export function profilePage(p: Profile, origin: string): string {
 ${rows.map(([k, val, lab]) => `<tr><td>${esc(k)}</td><td class="n">${val}</td><td>${lab}</td></tr>`).join("\n")}
 </table>
 ${o.prs_not_readable ? `<p class="lead">${fmtN(o.prs_not_readable)} PRs are in repositories that tokstats.dev cannot read (private or deleted), so they do not count as merged. The owner of a private repository can install the tokstats.dev GitHub App to let the server read them.</p>` : ""}
+${workSection(p.work, o.merged_prs_verified)}
 <h2>Last 12 months</h2>
 <table><tr><th>Month</th><th class="n">Active days</th><th class="n">Merged PRs</th><th class="n">Tokens</th></tr>
 ${months.map((m) => `<tr><td>${esc(m.month)}</td><td class="n">${m.active_days}</td><td class="n">${m.merged_prs}</td><td class="n">${shortTokens(m.tokens)}</td></tr>`).join("\n")}

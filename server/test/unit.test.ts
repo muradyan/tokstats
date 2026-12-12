@@ -3,7 +3,7 @@ import { level, renderCard, shortTokens } from "../src/card";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { appJwt, factsOf, factsQuery, prOwner, prQuery } from "../src/github";
 import { isGenerated, layersOf, prSize } from "../src/layers";
-import { computeProfile, streaks } from "../src/profile";
+import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 
 function slots(...indexes: number[]): string {
@@ -216,5 +216,39 @@ describe("PR facts", () => {
     expect(f).toMatchObject({ readable: true, reviews: 2, changes_requested: 1, reviewers: 2, hours_to_merge: 6.5, files: 1, merged_by_other: false });
     expect(JSON.stringify(f)).not.toContain("secret_project");
     expect(factsOf("u", null)).toEqual({ url: "u", readable: false });
+  });
+});
+
+describe("work", () => {
+  const pr = (n: number, extra: Record<string, unknown>) => ({
+    url: `https://github.com/dev/shop/pull/${n}`, state: "MERGED", merged: 1, author: "dev", ...extra,
+  });
+
+  it("shows sizes, layers, reviews and how long a repository was kept", () => {
+    const w = computeWork([
+      pr(1, { merged_at: "2025-01-01T00:00:00Z", additions: 5, deletions: 0, files: 1, layers: '["docs"]', reviews: 0, merged_by_other: 0, hours_to_merge: 0 }),
+      pr(2, { merged_at: "2025-06-01T00:00:00Z", additions: 300, deletions: 50, files: 6, layers: '["api","backend","database","tests"]', reviews: 2, changes_requested: 1, merged_by_other: 1, hours_to_merge: 30 }),
+      pr(3, { merged_at: "2026-02-01T00:00:00Z", additions: 2500, deletions: 10, files: 40, layers: '["ui"]', reviews: 0, merged_by_other: 1, hours_to_merge: 2 }),
+      pr(4, { merged_at: "2026-03-01T00:00:00Z" }), // no facts yet
+    ]);
+    expect(w.prs_with_facts).toBe(3);
+    expect(w.lines).toEqual({ median: 350, p90: 2510 });
+    expect(w.sizes).toEqual({ tiny: 1, small: 0, medium: 1, large: 0, huge: 1 });
+    expect(w.cross_cutting).toBe(1);
+    expect(w.with_tests).toBe(1);
+    expect(w.reviewed_by_other).toBe(1);
+    expect(w.merged_by_other).toBe(2);
+    expect(w.reviewed_or_merged_by_other).toBe(2);
+    expect(w.changes_requested).toBe(1);
+    expect(w.median_hours_to_merge).toBe(2);
+    expect(w.repositories).toEqual({ total: 1, over_6_months: 1, over_12_months: 1 });
+    expect(w.period).toEqual({ from: "2025-01-01", to: "2026-03-01", months: 13.9 });
+  });
+
+  it("is empty when no PR has facts", () => {
+    const w = computeWork([]);
+    expect(w.prs_with_facts).toBe(0);
+    expect(w.median_hours_to_merge).toBeNull();
+    expect(w.period).toEqual({ from: null, to: null, months: 0 });
   });
 });

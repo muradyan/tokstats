@@ -253,8 +253,19 @@ describe("tokstats.dev", () => {
     });
     const r = await api("GET", "/api/prs", undefined, token);
     expect(JSON.stringify(r.body)).not.toContain("migrations");
-    const pub = await fetch(base + "/u/dev.json");
-    expect(await pub.text()).not.toContain("layers");
+    const pub = await api("GET", "/u/dev.json");
+    expect(JSON.stringify(pub.body)).not.toContain("migrations");
+    expect(pub.body.work.prs_with_facts).toBe(1);
+    expect(pub.body.work.reviewed_by_other).toBe(1);
+    expect(pub.body.work.merged_by_other).toBe(1);
+    expect(pub.body.work.cross_cutting).toBe(0); // api and database: 2 code layers
+    expect(pub.body.work.lines).toEqual({ median: 160, p90: 160 });
+    const page = await api("GET", "/u/dev");
+    expect(page.body).toContain("How this person works");
+    expect(page.body).toContain("Database and migrations");
+    expect(page.body).not.toContain("0042_orders");
+    expect(page.body).toContain("merged from 2026-11-20 to 2026-11-20");
+    expect(page.body).not.toContain("over 6 months"); // the data covers less than 6 months
   });
 
   it("reads private PRs after the owner installs the GitHub App", async () => {

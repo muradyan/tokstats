@@ -115,7 +115,9 @@ export async function recomputeProfile(env: Env, userId: number): Promise<Profil
   const user = await env.DB.prepare("SELECT login FROM users WHERE id = ?").bind(userId).first<{ login: string }>();
   if (!user) return null;
   const days = await env.DB.prepare("SELECT data FROM days WHERE user_id = ?").bind(userId).all<{ data: string }>();
-  const prs = await env.DB.prepare("SELECT url, state, merged, author FROM prs WHERE user_id = ?")
+  const prs = await env.DB.prepare(
+    "SELECT p.url AS url, p.state AS state, p.merged AS merged, p.author AS author, p.merged_at AS merged_at, f.additions AS additions, f.deletions AS deletions, f.files AS files, f.layers AS layers, f.reviews AS reviews, f.changes_requested AS changes_requested, f.merged_by_other AS merged_by_other, f.hours_to_merge AS hours_to_merge FROM prs p LEFT JOIN pr_facts f ON f.url = p.url AND f.readable = 1 WHERE p.user_id = ?",
+  )
     .bind(userId)
     .all<PrState>();
   const rows = days.results.map((r) => JSON.parse(r.data) as DayRow);
@@ -161,8 +163,9 @@ export async function verifyPrs(env: Env, limit: number, userId?: number): Promi
 
 // Read the facts of merged PRs that have none yet (size, layers, reviews),
 // and try again after 7 days for a PR that GitHub did not give.
-export async function updateFacts(env: Env, limit: number): Promise<number> {
-  if (!env.GITHUB_TOKEN && !appConfigured(env)) return 0;
+export async function updateFacts(env: Env, limit: number): Promise<Set<number>> {
+  const users = new Set<number>();
+  if (!env.GITHUB_TOKEN && !appConfigured(env)) return users;
   const now = Date.now();
   const due = await env.DB.prepare(
     "SELECT DISTINCT p.url AS url FROM prs p LEFT JOIN pr_facts f ON f.url = p.url WHERE p.state = 'MERGED' AND (f.url IS NULL OR (f.readable = 0 AND f.fetched < ?)) LIMIT ?",
@@ -170,6 +173,7 @@ export async function updateFacts(env: Env, limit: number): Promise<number> {
     .bind(now - RECHECK_UNKNOWN_MS, limit)
     .all<{ url: string }>();
   const urls = due.results.map((r) => r.url);
+  if (!urls.length) return users;
   for (let i = 0; i < urls.length; i += 100) {
     const facts = await fetchFacts(env, urls.slice(i, i + 100));
     await env.DB.batch(
@@ -194,7 +198,15 @@ export async function updateFacts(env: Env, limit: number): Promise<number> {
       ),
     );
   }
-  return urls.length;
+  // The users who uploaded these PRs get a new profile.
+  for (let i = 0; i < urls.length; i += 90) {
+    const part = urls.slice(i, i + 90);
+    const r = await env.DB.prepare(`SELECT DISTINCT user_id FROM prs WHERE url IN (${part.map(() => "?").join(",")})`)
+      .bind(...part)
+      .all<{ user_id: number }>();
+    for (const x of r.results) users.add(x.user_id);
+  }
+  return users;
 }
 
 // ---------------------------------------------------------------- API
@@ -502,7 +514,7 @@ async function appInstalled(url: URL, env: Env, ctx: ExecutionContext): Promise<
 
 async function checkAndRecompute(env: Env, limit: number): Promise<void> {
   const changed = await verifyPrs(env, limit);
-  await updateFacts(env, 600);
+  for (const id of await updateFacts(env, 600)) changed.add(id);
   for (const id of changed) await recomputeProfile(env, id);
 }
 

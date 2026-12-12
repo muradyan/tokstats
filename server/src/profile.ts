@@ -1,5 +1,6 @@
 // Combine the day rows of all hosts of a person into one profile.
 
+import { CODE_LAYERS } from "./layers";
 import { DayRow, PR_URL, decodeSlots, popcount } from "./rows";
 
 export interface PrState {
@@ -7,6 +8,110 @@ export interface PrState {
   state: string | null;
   merged: number;
   author: string | null;
+  merged_at?: string | null;
+  // Facts from GitHub (pr_facts); null or absent when the server has none yet.
+  additions?: number | null;
+  deletions?: number | null;
+  files?: number | null;
+  layers?: string | null; // JSON list of layer names
+  reviews?: number | null;
+  changes_requested?: number | null;
+  merged_by_other?: number | null;
+  hours_to_merge?: number | null;
+}
+
+// How the person works, from the GitHub facts of the merged PRs. All counts
+// are of merged PRs with facts.
+export interface Work {
+  prs_with_facts: number;
+  lines: { median: number; p90: number };
+  files: { median: number; p90: number };
+  sizes: { tiny: number; small: number; medium: number; large: number; huge: number }; // <10, <100, <500, <2000, more lines
+  layers: [string, number][]; // layer, PRs
+  cross_cutting: number; // 3 or more code layers
+  with_tests: number;
+  reviewed_by_other: number;
+  merged_by_other: number;
+  reviewed_or_merged_by_other: number;
+  changes_requested: number;
+  median_hours_to_merge: number | null;
+  repositories: { total: number; over_6_months: number; over_12_months: number };
+  period: { from: string | null; to: string | null; months: number }; // merge dates of the merged PRs
+}
+
+function quantile(sorted: number[], q: number): number {
+  if (!sorted.length) return 0;
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))];
+}
+
+export function computeWork(merged: PrState[]): Work {
+  const withFacts = merged.filter((p) => p.files !== null && p.files !== undefined);
+  const lines = withFacts.map((p) => (p.additions ?? 0) + (p.deletions ?? 0)).sort((a, b) => a - b);
+  const files = withFacts.map((p) => p.files ?? 0).sort((a, b) => a - b);
+  const sizes = { tiny: 0, small: 0, medium: 0, large: 0, huge: 0 };
+  for (const n of lines) {
+    if (n < 10) sizes.tiny += 1;
+    else if (n < 100) sizes.small += 1;
+    else if (n < 500) sizes.medium += 1;
+    else if (n < 2000) sizes.large += 1;
+    else sizes.huge += 1;
+  }
+  const layers = new Map<string, number>();
+  let cross = 0, tests = 0, reviewed = 0, mergedByOther = 0, either = 0, changes = 0;
+  const hours: number[] = [];
+  for (const p of withFacts) {
+    let ls: string[] = [];
+    try {
+      ls = JSON.parse(p.layers ?? "[]");
+    } catch {
+      /* no layers */
+    }
+    for (const l of ls) layers.set(l, (layers.get(l) ?? 0) + 1);
+    if (ls.filter((l) => CODE_LAYERS.has(l as never)).length >= 3) cross += 1;
+    if (ls.includes("tests")) tests += 1;
+    const r = (p.reviews ?? 0) > 0;
+    const m = !!p.merged_by_other;
+    if (r) reviewed += 1;
+    if (m) mergedByOther += 1;
+    if (r || m) either += 1;
+    if ((p.changes_requested ?? 0) > 0) changes += 1;
+    if (p.hours_to_merge !== null && p.hours_to_merge !== undefined) hours.push(p.hours_to_merge);
+  }
+  hours.sort((a, b) => a - b);
+  // How long the person kept working in each repository: first to last merge.
+  const span = new Map<string, [number, number]>();
+  for (const p of merged) {
+    const m = PR_URL.exec(p.url);
+    const t = Date.parse(p.merged_at ?? "");
+    if (!m || !Number.isFinite(t)) continue;
+    const k = `${m[1]}/${m[2]}`.toLowerCase();
+    const v = span.get(k);
+    span.set(k, v ? [Math.min(v[0], t), Math.max(v[1], t)] : [t, t]);
+  }
+  const all = [...span.values()];
+  const first = all.length ? Math.min(...all.map(([a]) => a)) : null;
+  const last = all.length ? Math.max(...all.map(([, b]) => b)) : null;
+  const months = (n: number) => [...span.values()].filter(([a, b]) => b - a >= n * 30.44 * DAY_MS).length;
+  return {
+    prs_with_facts: withFacts.length,
+    lines: { median: quantile(lines, 0.5), p90: quantile(lines, 0.9) },
+    files: { median: quantile(files, 0.5), p90: quantile(files, 0.9) },
+    sizes,
+    layers: [...layers.entries()].sort((a, b) => b[1] - a[1]),
+    cross_cutting: cross,
+    with_tests: tests,
+    reviewed_by_other: reviewed,
+    merged_by_other: mergedByOther,
+    reviewed_or_merged_by_other: either,
+    changes_requested: changes,
+    median_hours_to_merge: hours.length ? quantile(hours, 0.5) : null,
+    repositories: { total: span.size, over_6_months: months(6), over_12_months: months(12) },
+    period: {
+      from: first === null ? null : new Date(first).toISOString().slice(0, 10),
+      to: last === null ? null : new Date(last).toISOString().slice(0, 10),
+      months: first === null || last === null ? 0 : Math.round(((last - first) / (30.44 * DAY_MS)) * 10) / 10,
+    },
+  };
 }
 
 export interface Profile {
@@ -46,6 +151,7 @@ export interface Profile {
   };
   models: [string, number][];
   months: { month: string; active_days: number; tokens: number; merged_prs: number }[];
+  work: Work;
 }
 
 const DAY_MS = 86400_000;
@@ -158,6 +264,7 @@ export function computeProfile(
   const prMap = new Map(prs.map((p) => [p.url, p]));
   let merged = 0, checked = 0, notReadable = 0;
   const mergedRepos = new Set<string>();
+  const mergedPrs: PrState[] = [];
   for (const [url, date] of prDay) {
     const p = prMap.get(url);
     if (!p || p.state === null) continue;
@@ -165,6 +272,7 @@ export function computeProfile(
     if (p.state === "UNKNOWN") notReadable += 1;
     if (p.merged && authors.has((p.author ?? "").toLowerCase())) {
       merged += 1;
+      mergedPrs.push(p);
       const m = PR_URL.exec(url);
       if (m) mergedRepos.add(`${m[1]}/${m[2]}`.toLowerCase());
       month(date.slice(0, 7)).merged_prs += 1;
@@ -212,5 +320,6 @@ export function computeProfile(
     months: [...months.entries()]
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([m, v]) => ({ month: m, ...v })),
+    work: computeWork(mergedPrs),
   };
 }
