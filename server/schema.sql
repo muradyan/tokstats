@@ -71,3 +71,23 @@ CREATE TABLE IF NOT EXISTS login_codes (
   login TEXT NOT NULL,
   expires INTEGER NOT NULL
 );
+
+-- Facts of a merged PR from GitHub, one row for each PR (for all users who
+-- uploaded it). Sizes leave out generated files. `layers` holds layer names
+-- only (for example ["api","database","tests"]); the server never stores the
+-- file paths. readable = 0: GitHub did not give the PR; try again later.
+CREATE TABLE IF NOT EXISTS pr_facts (
+  url TEXT PRIMARY KEY,
+  readable INTEGER NOT NULL,
+  additions INTEGER,
+  deletions INTEGER,
+  files INTEGER,
+  generated_files INTEGER,
+  layers TEXT,
+  reviews INTEGER,
+  changes_requested INTEGER,
+  reviewers INTEGER,
+  hours_to_merge REAL,
+  merged_by_other INTEGER,
+  fetched INTEGER NOT NULL
+);

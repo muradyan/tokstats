@@ -17,7 +17,21 @@ let base = "";
 let dir = "";
 const gists: Record<string, any> = {};
 const prs: Record<string, any> = {
-  "dev/shop#7": { state: "MERGED", merged: true, mergedAt: "2026-11-20T11:00:00Z", author: { login: "dev" } },
+  "dev/shop#7": {
+    state: "MERGED", merged: true, mergedAt: "2026-11-20T11:00:00Z", author: { login: "dev" },
+    createdAt: "2026-11-19T11:00:00Z", mergedBy: { login: "rev1" }, additions: 5120, deletions: 40, changedFiles: 4,
+    files: { nodes: [
+      { path: "db/migrations/0042_orders.sql", additions: 30, deletions: 0 },
+      { path: "src/api/orders.py", additions: 70, deletions: 30 },
+      { path: "tests/test_orders.py", additions: 20, deletions: 10 },
+      { path: "package-lock.json", additions: 5000, deletions: 0 },
+    ] },
+    reviews: { nodes: [
+      { state: "CHANGES_REQUESTED", author: { login: "rev1" } },
+      { state: "APPROVED", author: { login: "rev1" } },
+      { state: "COMMENTED", author: { login: "dev" } },
+    ] },
+  },
   "dev/shop#8": { state: "OPEN", merged: false, mergedAt: null, author: { login: "dev" } },
   "acme/app#3": { state: "MERGED", merged: true, mergedAt: "2026-11-20T13:00:00Z", author: { login: "dev-work" } },
 };
@@ -223,6 +237,24 @@ describe("tokstats.dev", () => {
     expect(r.status).toBe(200);
     const j = await api("GET", "/u/dev.json");
     expect(j.body.outcomes.merged_prs_verified).toBe(1);
+  });
+
+  it("reads the facts of merged PRs for the owner only, without file paths", async () => {
+    let p: any = null;
+    for (let i = 0; i < 20; i++) {
+      const r = await api("GET", "/api/prs", undefined, token);
+      p = r.body.prs.find((x: any) => x.url.endsWith("/shop/pull/7"));
+      if (p?.facts) break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    expect(p.facts).toEqual({
+      additions: 120, deletions: 40, files: 3, layers: ["api", "database", "tests"],
+      reviews: 2, changes_requested: 1, reviewers: 1, hours_to_merge: 24, merged_by_other: true,
+    });
+    const r = await api("GET", "/api/prs", undefined, token);
+    expect(JSON.stringify(r.body)).not.toContain("migrations");
+    const pub = await fetch(base + "/u/dev.json");
+    expect(await pub.text()).not.toContain("layers");
   });
 
   it("reads private PRs after the owner installs the GitHub App", async () => {

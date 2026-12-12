@@ -10,6 +10,7 @@ import {
   appConfigured,
   checkGist,
   checkPrs,
+  fetchFacts,
   forgetInstallations,
   installUrl,
   installationAccount,
@@ -158,6 +159,44 @@ export async function verifyPrs(env: Env, limit: number, userId?: number): Promi
   return changed;
 }
 
+// Read the facts of merged PRs that have none yet (size, layers, reviews),
+// and try again after 7 days for a PR that GitHub did not give.
+export async function updateFacts(env: Env, limit: number): Promise<number> {
+  if (!env.GITHUB_TOKEN && !appConfigured(env)) return 0;
+  const now = Date.now();
+  const due = await env.DB.prepare(
+    "SELECT DISTINCT p.url AS url FROM prs p LEFT JOIN pr_facts f ON f.url = p.url WHERE p.state = 'MERGED' AND (f.url IS NULL OR (f.readable = 0 AND f.fetched < ?)) LIMIT ?",
+  )
+    .bind(now - RECHECK_UNKNOWN_MS, limit)
+    .all<{ url: string }>();
+  const urls = due.results.map((r) => r.url);
+  for (let i = 0; i < urls.length; i += 100) {
+    const facts = await fetchFacts(env, urls.slice(i, i + 100));
+    await env.DB.batch(
+      facts.map((f) =>
+        env.DB.prepare(
+          "INSERT INTO pr_facts (url, readable, additions, deletions, files, generated_files, layers, reviews, changes_requested, reviewers, hours_to_merge, merged_by_other, fetched) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET readable = excluded.readable, additions = excluded.additions, deletions = excluded.deletions, files = excluded.files, generated_files = excluded.generated_files, layers = excluded.layers, reviews = excluded.reviews, changes_requested = excluded.changes_requested, reviewers = excluded.reviewers, hours_to_merge = excluded.hours_to_merge, merged_by_other = excluded.merged_by_other, fetched = excluded.fetched",
+        ).bind(
+          f.url,
+          f.readable ? 1 : 0,
+          f.additions ?? null,
+          f.deletions ?? null,
+          f.files ?? null,
+          f.generated_files ?? null,
+          f.layers ? JSON.stringify(f.layers) : null,
+          f.reviews ?? null,
+          f.changes_requested ?? null,
+          f.reviewers ?? null,
+          f.hours_to_merge ?? null,
+          f.merged_by_other === undefined ? null : f.merged_by_other ? 1 : 0,
+          now,
+        ),
+      ),
+    );
+  }
+  return urls.length;
+}
+
 // ---------------------------------------------------------------- API
 
 async function linkStart(req: Request, env: Env): Promise<Response> {
@@ -263,6 +302,7 @@ async function putDays(req: Request, env: Env, a: Auth, ctx: ExecutionContext): 
     (async () => {
       try {
         await verifyPrs(env, 400, a.userId);
+        await updateFacts(env, 200);
       } finally {
         await recomputeProfile(env, a.userId);
       }
@@ -323,6 +363,8 @@ async function deleteMe(env: Env, a: Auth): Promise<Response> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM days WHERE user_id = ?").bind(a.userId),
     env.DB.prepare("DELETE FROM prs WHERE user_id = ?").bind(a.userId),
+    // Facts of PRs that no other person uploaded.
+    env.DB.prepare("DELETE FROM pr_facts WHERE url NOT IN (SELECT url FROM prs WHERE user_id != ?)").bind(a.userId),
     env.DB.prepare("DELETE FROM tokens WHERE user_id = ?").bind(a.userId),
     env.DB.prepare("DELETE FROM logins WHERE user_id = ?").bind(a.userId),
     env.DB.prepare("DELETE FROM login_codes WHERE user_id = ?").bind(a.userId),
@@ -413,11 +455,29 @@ async function loginsRemove(env: Env, a: Auth, login: string, ctx: ExecutionCont
 // read private repositories of the accounts that installed the GitHub App.
 async function listPrs(env: Env, a: Auth): Promise<Response> {
   const r = await env.DB.prepare(
-    "SELECT url, state, merged, author, merged_at FROM prs WHERE user_id = ? AND state IS NOT NULL ORDER BY url",
+    "SELECT p.url AS url, p.state AS state, p.merged AS merged, p.author AS author, p.merged_at AS merged_at, f.additions AS additions, f.deletions AS deletions, f.files AS files, f.layers AS layers, f.reviews AS reviews, f.changes_requested AS changes_requested, f.reviewers AS reviewers, f.hours_to_merge AS hours_to_merge, f.merged_by_other AS merged_by_other FROM prs p LEFT JOIN pr_facts f ON f.url = p.url AND f.readable = 1 WHERE p.user_id = ? AND p.state IS NOT NULL ORDER BY p.url",
   )
     .bind(a.userId)
-    .all<{ url: string; state: string; merged: number; author: string | null; merged_at: string | null }>();
-  return json({ prs: r.results.map((p) => ({ ...p, merged: !!p.merged })) });
+    .all<Record<string, any>>();
+  return json({
+    prs: r.results.map((p) => {
+      const facts =
+        p.files === null
+          ? null
+          : {
+              additions: p.additions,
+              deletions: p.deletions,
+              files: p.files,
+              layers: JSON.parse(p.layers ?? "[]"),
+              reviews: p.reviews,
+              changes_requested: p.changes_requested,
+              reviewers: p.reviewers,
+              hours_to_merge: p.hours_to_merge,
+              merged_by_other: p.merged_by_other === null ? null : !!p.merged_by_other,
+            };
+      return { url: p.url, state: p.state, merged: !!p.merged, author: p.author, merged_at: p.merged_at, facts };
+    }),
+  });
 }
 
 // ---------------------------------------------------------------- GitHub App
@@ -442,6 +502,7 @@ async function appInstalled(url: URL, env: Env, ctx: ExecutionContext): Promise<
 
 async function checkAndRecompute(env: Env, limit: number): Promise<void> {
   const changed = await verifyPrs(env, limit);
+  await updateFacts(env, 600);
   for (const id of changed) await recomputeProfile(env, id);
 }
 

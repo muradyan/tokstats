@@ -5,6 +5,7 @@
 //   it (this includes their private repositories);
 // - a fine-grained token with read access to public repositories, for all other PRs.
 
+import { PrSize, prSize } from "./layers";
 import { PR_URL } from "./rows";
 
 export interface GitHubEnv {
@@ -225,9 +226,14 @@ async function checkBatch(env: GitHubEnv, token: string, urls: string[]): Promis
   });
 }
 
-// Check PRs: with the App token of the owner when the owner installed the App,
-// else with the public token. The results keep the order of `urls`.
-export async function checkPrs(env: GitHubEnv, urls: string[]): Promise<PrResult[]> {
+// Run `fn` on the URLs in batches, with the App token of the owner when the
+// owner installed the App, else with the public token (null when there is none).
+async function byToken<T extends { url: string }>(
+  env: GitHubEnv,
+  urls: string[],
+  batch: number,
+  fn: (token: string | null, part: string[]) => Promise<T[]>,
+): Promise<T[]> {
   if (!urls.length) return [];
   if (!env.GITHUB_TOKEN && !appConfigured(env)) throw new Error("no GitHub access is configured");
   const inst = await installations(env);
@@ -237,16 +243,87 @@ export async function checkPrs(env: GitHubEnv, urls: string[]): Promise<PrResult
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id)!.push(u);
   }
-  const byUrl = new Map<string, PrResult>();
+  const byUrl = new Map<string, T>();
   for (const [id, list] of groups) {
-    const token = id ? await installationToken(env, id) : env.GITHUB_TOKEN;
-    for (let i = 0; i < list.length; i += BATCH) {
-      const part = list.slice(i, i + BATCH);
-      const results = token
-        ? await checkBatch(env, token, part)
-        : part.map((url): PrResult => ({ url, state: "UNKNOWN", merged: false, author: null, merged_at: null }));
-      for (const r of results) byUrl.set(r.url, r);
+    const token = id ? await installationToken(env, id) : (env.GITHUB_TOKEN ?? null);
+    for (let i = 0; i < list.length; i += batch) {
+      for (const r of await fn(token, list.slice(i, i + batch))) byUrl.set(r.url, r);
     }
   }
   return urls.map((u) => byUrl.get(u)!);
+}
+
+// Check PRs: state, merge and author. The results keep the order of `urls`.
+export async function checkPrs(env: GitHubEnv, urls: string[]): Promise<PrResult[]> {
+  return byToken(env, urls, BATCH, async (token, part) =>
+    token
+      ? checkBatch(env, token, part)
+      : part.map((url): PrResult => ({ url, state: "UNKNOWN", merged: false, author: null, merged_at: null })),
+  );
+}
+
+// ---------------------------------------------------------------- PR facts
+
+export const FACTS_BATCH = 20;
+
+export interface PrFacts extends Partial<PrSize> {
+  url: string;
+  readable: boolean;
+  reviews?: number; // reviews by other people (not pending, not the author)
+  changes_requested?: number;
+  reviewers?: number; // other people who reviewed
+  hours_to_merge?: number | null;
+  merged_by_other?: boolean; // another person merged the PR
+}
+
+export function factsQuery(urls: string[]): string {
+  const parts = urls.map((u, i) => {
+    const m = PR_URL.exec(u);
+    if (!m) throw new Error("not a PR URL: " + u);
+    const [, owner, name, num] = m;
+    return (
+      `p${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${parseInt(num, 10)}) { ` +
+      `additions deletions changedFiles createdAt mergedAt author { login } mergedBy { login } ` +
+      `files(first: 100) { nodes { path additions deletions } } ` +
+      `reviews(first: 100) { nodes { state author { login } } } } }`
+    );
+  });
+  return `query { ${parts.join(" ")} }`;
+}
+
+export function factsOf(url: string, pr: any): PrFacts {
+  if (!pr) return { url, readable: false };
+  const size = prSize(pr, pr.files?.nodes ?? []);
+  const author = (pr.author?.login ?? "").toLowerCase();
+  const reviews = (pr.reviews?.nodes ?? []).filter(
+    (r: any) => r.state !== "PENDING" && r.author?.login && r.author.login.toLowerCase() !== author,
+  );
+  const created = Date.parse(pr.createdAt ?? "");
+  const merged = Date.parse(pr.mergedAt ?? "");
+  return {
+    url,
+    readable: true,
+    ...size,
+    reviews: reviews.length,
+    changes_requested: reviews.filter((r: any) => r.state === "CHANGES_REQUESTED").length,
+    reviewers: new Set(reviews.map((r: any) => r.author.login.toLowerCase())).size,
+    merged_by_other: !!pr.mergedBy?.login && pr.mergedBy.login.toLowerCase() !== author,
+    hours_to_merge: Number.isFinite(created) && Number.isFinite(merged) ? Math.round(((merged - created) / 3600_000) * 10) / 10 : null,
+  };
+}
+
+// Read the size, the layers and the reviews of merged PRs. The file paths stay
+// in this function: the result holds only counts and layer names.
+export async function fetchFacts(env: GitHubEnv, urls: string[]): Promise<PrFacts[]> {
+  return byToken(env, urls, FACTS_BATCH, async (token, part) => {
+    if (!token) return part.map((url) => ({ url, readable: false }));
+    const res = await fetch(`${env.GITHUB_API}/graphql`, {
+      method: "POST",
+      headers: { ...headers(env, token), "Content-Type": "application/json" },
+      body: JSON.stringify({ query: factsQuery(part) }),
+    });
+    if (!res.ok) throw new Error(`GitHub GraphQL answered ${res.status}`);
+    const data = ((await res.json()) as { data?: Record<string, any> }).data ?? {};
+    return part.map((url, i) => factsOf(url, data[`p${i}`]?.pullRequest));
+  });
 }

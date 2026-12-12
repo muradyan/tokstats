@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { level, renderCard, shortTokens } from "../src/card";
 import { createVerify, generateKeyPairSync } from "node:crypto";
-import { appJwt, prOwner, prQuery } from "../src/github";
+import { appJwt, factsOf, factsQuery, prOwner, prQuery } from "../src/github";
+import { isGenerated, layersOf, prSize } from "../src/layers";
 import { computeProfile, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 
@@ -152,5 +153,68 @@ describe("GitHub App", () => {
   it("finds the owner of a PR", () => {
     expect(prOwner("https://github.com/KerpakTech/app/pull/3")).toBe("kerpaktech");
     expect(prOwner("https://example.com/x")).toBeNull();
+  });
+});
+
+describe("layers", () => {
+  it("sorts paths into layers", () => {
+    expect(layersOf("db/migrations/0042_orders.sql")).toEqual(["database"]);
+    expect(layersOf("src/api/orders.py")).toEqual(["api"]);
+    expect(layersOf("src/auth/session.py")).toEqual(["auth", "backend"]);
+    expect(layersOf("web/components/Cart.tsx")).toEqual(["ui"]);
+    expect(layersOf("tests/test_orders.py")).toEqual(["tests"]);
+    expect(layersOf("src/cart.test.ts")).toEqual(["tests"]);
+    expect(layersOf("pkg/orders/service_test.go")).toEqual(["tests"]);
+    expect(layersOf(".github/workflows/ci.yml")).toEqual(["infrastructure"]);
+    expect(layersOf("infra/main.tf")).toEqual(["infrastructure"]);
+    expect(layersOf("Dockerfile")).toEqual(["infrastructure"]);
+    expect(layersOf("ios/App/AppDelegate.swift")).toEqual(["mobile"]);
+    expect(layersOf("README.md")).toEqual(["docs"]);
+    expect(layersOf("pyproject.toml")).toEqual(["config"]);
+    expect(layersOf("src/orders/service.go")).toEqual(["backend"]);
+  });
+
+  it("finds generated files", () => {
+    for (const p of ["package-lock.json", "web/yarn.lock", "go.sum", "src/__snapshots__/a.snap", "dist/app.min.js", "api/orders.pb.go", "vendor/x/y.go"]) {
+      expect(isGenerated(p)).toBe(true);
+    }
+    expect(isGenerated("src/build.py")).toBe(false);
+    expect(isGenerated("src/generator.ts")).toBe(false);
+  });
+
+  it("leaves generated files out of the size", () => {
+    const s = prSize({ additions: 1100, deletions: 10, changedFiles: 3 }, [
+      { path: "src/a.py", additions: 100, deletions: 10 },
+      { path: "uv.lock", additions: 1000, deletions: 0 },
+      { path: "README.md", additions: 0, deletions: 0 },
+    ]);
+    expect(s).toEqual({ additions: 100, deletions: 10, files: 2, generated_files: 1, layers: ["backend", "docs"] });
+  });
+});
+
+describe("PR facts", () => {
+  it("asks for sizes, files and reviews", () => {
+    const q = factsQuery(["https://github.com/dev/shop/pull/7"]);
+    expect(q).toContain("changedFiles");
+    expect(q).toContain("files(first: 100)");
+    expect(q).toContain("reviews(first: 100)");
+  });
+
+  it("counts reviews by other people only, and keeps no paths", () => {
+    const f = factsOf("u", {
+      additions: 10, deletions: 2, changedFiles: 1, createdAt: "2026-11-01T00:00:00Z", mergedAt: "2026-11-01T06:30:00Z",
+      author: { login: "Dev" }, mergedBy: { login: "dev" },
+      files: { nodes: [{ path: "src/secret_project/a.py", additions: 10, deletions: 2 }] },
+      reviews: { nodes: [
+        { state: "COMMENTED", author: { login: "dev" } },
+        { state: "PENDING", author: { login: "a" } },
+        { state: "CHANGES_REQUESTED", author: { login: "a" } },
+        { state: "APPROVED", author: { login: "b" } },
+        { state: "APPROVED", author: null },
+      ] },
+    });
+    expect(f).toMatchObject({ readable: true, reviews: 2, changes_requested: 1, reviewers: 2, hours_to_merge: 6.5, files: 1, merged_by_other: false });
+    expect(JSON.stringify(f)).not.toContain("secret_project");
+    expect(factsOf("u", null)).toEqual({ url: "u", readable: false });
   });
 });
