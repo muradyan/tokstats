@@ -612,6 +612,8 @@ def test_team_setup_asks_for_the_webhook_only_for_a_new_team(env, monkeypatch, c
     assert "80%" in capsys.readouterr().out
     assert main(["team", "post", "acme", "--yes"]) == 0
     assert "Posted to Slack." in capsys.readouterr().out
+    assert main(["team", "setup", "acme", "--no-slack"]) == 0
+    assert [c for c in calls if c[0] == "PUT"][2][2]["slack_webhook"] is None
     assert main(["team", "screen", "acme"]) == 0
     assert "https://t/t/acme/k3y" in capsys.readouterr().out
     assert main(["team", "screen", "acme", "--off"]) == 0

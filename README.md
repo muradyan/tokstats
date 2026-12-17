@@ -246,6 +246,8 @@ tokstats team post my-org                      # post the last full week now
 tokstats team screen my-org                    # a secret link to the team page, for an office screen
 ```
 
+For the screen without a Slack post, use `tokstats team setup my-org --no-slack`.
+
 The team page (`tokstats team screen`) shows this week so far: the same
 numbers as the post, the last 8 weeks, the repos with 3 or more merged PRs,
 the thanks and the waiting list. The server updates it every hour, and the page

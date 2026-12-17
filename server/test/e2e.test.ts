@@ -452,7 +452,11 @@ describe("tokstats.dev", () => {
     // A member is not enough; an admin is.
     expect((await api("PUT", "/api/teams/acme", hook, token)).body.error).toContain("dev is not an admin of acme");
     members.acme.dev = "admin";
-    expect((await api("PUT", "/api/teams/acme", {}, token)).body.error).toContain("slack_webhook is necessary");
+    // A team without a webhook (the screen only) cannot post.
+    expect((await api("PUT", "/api/teams/acme", {}, token)).body.webhook).toBe("none");
+    const noHook = await api("POST", "/api/teams/acme/post", undefined, token);
+    expect(noHook.status).toBe(502);
+    expect(noHook.body.error).toContain("has no Slack webhook");
     expect((await api("PUT", "/api/teams/acme", { slack_webhook: "https://evil.example/x" }, token)).status).toBe(400);
     expect((await api("PUT", "/api/teams/acme", { slack_webhook: slackUrl("hook1"), settings: { post_hour: 30 } }, token)).status).toBe(400);
     const put = await api("PUT", "/api/teams/acme", { slack_webhook: slackUrl("hook1"), channel: "#tech", settings: { post_hour: 9 } }, token);

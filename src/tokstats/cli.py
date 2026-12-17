@@ -321,8 +321,11 @@ def _team_settings(args) -> Dict[str, Any]:
 
 def _print_team(t: Dict[str, Any]) -> None:
     s = t.get("settings") or {}
-    print("Team %s: a Slack post every Monday at %02d:00 UTC%s"
-          % (t["org"], s.get("post_hour", 8), (" to " + t["channel"]) if t.get("channel") else ""))
+    if t.get("webhook") == "none":
+        print("Team %s: no Slack post (no webhook; `--new-webhook` adds one)" % t["org"])
+    else:
+        print("Team %s: a Slack post every Monday at %02d:00 UTC%s"
+              % (t["org"], s.get("post_hour", 8), (" to " + t["channel"]) if t.get("channel") else ""))
     print("  set up by: %s" % t.get("admin"))
     print("  AI review: a review or comment from %s, or a first line that matches %r"
           % (", ".join(s.get("ai_bots") or []) or "no bots", s.get("ai_marker")))
@@ -345,11 +348,14 @@ def cmd_team(args) -> int:
         body: Dict[str, Any] = {"settings": _team_settings(args)}
         if args.channel is not None:
             body["channel"] = args.channel
-        if old is None or args.new_webhook:
+        if args.no_slack:
+            body["slack_webhook"] = None
+        elif old is None or args.new_webhook:
             body["slack_webhook"] = _ask_webhook()
         t = server.team_put(org, body)
         _print_team(t)
-        print("\nSee the next post with `tokstats team preview %s`." % org)
+        print("\nSee the next post with `tokstats team preview %s`, and make a link for the "
+              "office screen with `tokstats team screen %s`." % (org, org))
         return 0
     if args.action == "show":
         t = server.team_get(org)
@@ -699,6 +705,7 @@ def build_parser() -> argparse.ArgumentParser:
     tm.add_argument("--risky", action="append", metavar="LAYER",
                     help="setup: a layer that needs a human review (repeat it; default database, auth, infrastructure)")
     tm.add_argument("--new-webhook", action="store_true", help="setup: ask for a new Slack webhook URL")
+    tm.add_argument("--no-slack", action="store_true", help="setup: no Slack post (the screen only); removes the webhook")
     tm.add_argument("--yes", action="store_true", help="post, remove: no question")
     tm.add_argument("--off", action="store_true", help="screen: stop the screen link")
     tm.set_defaults(func=cmd_team)

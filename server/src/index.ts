@@ -691,7 +691,7 @@ function teamInfo(t: TeamRow) {
     org: t.login,
     admin: t.admin_login,
     channel: t.channel,
-    webhook: "set",
+    webhook: t.webhook ? "set" : "none",
     settings: storedSettings(t.settings),
     last_post_week: t.last_post_week,
     last_error: t.last_error,
@@ -703,8 +703,10 @@ async function putTeam(req: Request, env: Env, a: Auth, org: string): Promise<Re
   const admin = await teamAdmin(env, a, org);
   const body = await readJson(req);
   const old = await teamRow(env, org);
-  if (!old && !body?.slack_webhook) return err("slack_webhook is necessary for a new team");
-  const webhook = body?.slack_webhook ? await seal(env, checkWebhook(env, body.slack_webhook)) : old!.webhook;
+  // No webhook: a team with the screen only. null removes the webhook.
+  const webhook = body?.slack_webhook
+    ? await seal(env, checkWebhook(env, body.slack_webhook))
+    : body?.slack_webhook === null ? "" : (old?.webhook ?? "");
   const channel = body?.channel === undefined ? (old?.channel ?? null) : String(body.channel ?? "").slice(0, 80) || null;
   const settings = checkSettings(body?.settings ?? {}, old ? storedSettings(old.settings) : DEFAULT_SETTINGS);
   const now = Date.now();
@@ -773,6 +775,7 @@ async function teamPost(env: Env, t: TeamRow, week: string, backfill: number): P
 }
 
 async function sendSlack(env: Env, t: TeamRow, parts: string[]): Promise<void> {
+  if (!t.webhook) throw new SlackError(`${t.login} has no Slack webhook; run \`tokstats team setup ${t.login} --new-webhook\``);
   const res = await fetch(await unseal(env, t.webhook), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -886,7 +889,7 @@ export async function postTeams(env: Env, now = Date.now()): Promise<void> {
   const d = new Date(now);
   if (d.getUTCDay() !== 1) return;
   const week = addWeeks(weekOf(now), -1);
-  const rows = await env.DB.prepare("SELECT * FROM teams WHERE last_post_week IS NULL OR last_post_week < ?").bind(week).all<TeamRow>();
+  const rows = await env.DB.prepare("SELECT * FROM teams WHERE webhook != '' AND (last_post_week IS NULL OR last_post_week < ?)").bind(week).all<TeamRow>();
   for (const t of rows.results) {
     if (d.getUTCHours() < (storedSettings(t.settings)).post_hour) continue;
     try {
