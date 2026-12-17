@@ -233,6 +233,45 @@ tokstats case remove <PR-URL>
   repository or the link. The draft names no company, product or internal
   system, but read it before you confirm.
 
+## A weekly team post in Slack
+
+An admin of a GitHub organization can get a weekly summary of the PRs of the
+organization in a Slack channel. The organization must have the tokstats.dev
+GitHub App installed.
+
+```sh
+tokstats team setup my-org --channel '#tech'   # asks for the Slack webhook URL (hidden input)
+tokstats team preview my-org                   # the next post, without a post
+tokstats team post my-org                      # post the last full week now
+```
+
+The post comes every Monday at 08:00 UTC (`--hour` changes it). It shows the
+behavior that the team wants, not a rank of people:
+
+- **Checked before the merge:** the % of merged PRs with an AI review or a
+  review by another person before the merge, and the 4-week median.
+- **Risky PRs with a human review:** PRs that change the database, auth or
+  infrastructure (`--risky` changes the layers).
+- **Merged in less than 10 minutes with no check.**
+- **The flow:** merged PRs, repos, people, the time from open to merge, and the
+  median size.
+- **Waiting for a check:** open PRs from the last 30 days that have no review
+  yet, oldest first.
+- **Thanks:** reviews that found something (changes requested or review
+  comments), people whose PRs all had a check, and repos with all PRs checked.
+
+There is no count of PRs or reviews for each person, because people can game
+these counts.
+
+An AI review is a review or comment by a bot in `--ai-bot` (default: `claude`,
+`coderabbitai`, Copilot), or a comment whose first line matches `--ai-marker`
+(default: it starts with "AI review"). A GitHub check is a stronger signal than
+a comment, and it can become a required check.
+
+The server keeps counts for each week and the logins for the "Thanks" line. It
+keeps no PR titles, comments or code. `tokstats team remove my-org` deletes the
+data of the team.
+
 ## Commands
 
 | Command | What it does |
@@ -254,6 +293,7 @@ tokstats case remove <PR-URL>
 | `tokstats account` | Show what tokstats.dev has for you: hosts, days, PR checks, other logins. |
 | `tokstats case [list\|candidates\|add URL\|remove URL]` | Case studies on your page (see [Case studies on your page](#case-studies-on-your-page)). |
 | `tokstats logins [list\|add LOGIN\|remove LOGIN\|prove CODE]` | Your other GitHub accounts: their merged PRs count too (see [More than one GitHub account](#more-than-one-github-account)). |
+| `tokstats team setup\|show\|preview\|post\|remove ORG` | A weekly Slack post about the PRs of your GitHub organization, for its admins (see [A weekly team post in Slack](#a-weekly-team-post-in-slack)). |
 | `tokstats unlink [--delete]` | Remove the link of this computer; `--delete` also deletes all your data on the server. |
 
 ## What the report counts
@@ -362,7 +402,9 @@ npm test                  # unit tests and an end-to-end test with wrangler dev 
 
 Secrets of the Worker (`wrangler secret put NAME`): `GITHUB_TOKEN` (a
 fine-grained token with read access to public repositories), `GITHUB_APP_ID`
-and `GITHUB_APP_KEY` (the GitHub App and its private key). To make your own
+and `GITHUB_APP_KEY` (the GitHub App and its private key), `SECRETS_KEY` (32
+random bytes in base64, `openssl rand -base64 32`; it encrypts the Slack
+webhook URLs of teams). To make your own
 GitHub App, run `python3 server/scripts/create-github-app.py <name>` and set
 `GITHUB_APP_SLUG` in `wrangler.toml`.
 

@@ -51,6 +51,26 @@ const privatePrs: Record<string, any> = {
 const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const appPem = appKey.privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 const installs: { id: number; account: { login: string } }[] = [];
+// Teams: the members of the organizations, the PRs of the org "acme" and the Slack posts.
+const members: Record<string, Record<string, string>> = { acme: { dev: "member" }, beta: { dev: "member" } };
+const DAY = 24 * 3600_000;
+const now0 = Date.now();
+const lastWeek = new Date(Date.UTC(new Date(now0).getUTCFullYear(), new Date(now0).getUTCMonth(), new Date(now0).getUTCDate()) - ((new Date(now0).getUTCDay() + 6) % 7) * DAY - 7 * DAY)
+  .toISOString().slice(0, 10);
+const at = (h: number) => new Date(Date.parse(lastWeek + "T00:00:00Z") + DAY + h * 3600_000).toISOString();
+const teamPr = (n: number, author: string, extra: any = {}) => ({
+  number: n, url: `https://github.com/acme/api/pull/${n}`, repository: { nameWithOwner: "acme/api" }, author: { login: author, __typename: "User" },
+  createdAt: at(1), mergedAt: at(2), additions: 10, deletions: 2, changedFiles: 1,
+  files: { nodes: [{ path: "src/a.py", additions: 10, deletions: 2 }] }, reviews: { nodes: [] }, comments: { nodes: [] }, ...extra,
+});
+const acmeMerged = [
+  teamPr(1, "dev", { comments: { nodes: [{ author: { login: "dev" }, createdAt: at(1.5), body: "## AI review (independent agent)" }] } }),
+  teamPr(2, "dev", { files: { nodes: [{ path: "db/migrations/1.sql", additions: 10, deletions: 2 }] },
+    reviews: { nodes: [{ author: { login: "rev1", __typename: "User" }, state: "CHANGES_REQUESTED", submittedAt: at(1.2), body: "", comments: { totalCount: 1 } }] } }),
+  teamPr(3, "rev1", { createdAt: at(2), mergedAt: at(2.05) }),
+];
+const acmeOpen = [teamPr(9, "rev1", { mergedAt: null, createdAt: new Date(now0 - 3 * DAY).toISOString(), reviewRequests: { nodes: [{ requestedReviewer: { login: "dev" } }] } })];
+const slackPosts: any[] = [];
 
 // The fake GitHub accepts an App call only with a JWT that the App key signed.
 function validJwt(auth: string | undefined): boolean {
@@ -61,6 +81,9 @@ function validJwt(auth: string | undefined): boolean {
   const claims = JSON.parse(Buffer.from(m[2], "base64url").toString());
   return v.verify(appKey.publicKey, Buffer.from(m[3], "base64url")) && claims.iss === "123";
 }
+
+let ghPort0 = 0;
+const slackUrl = (name: string) => `http://127.0.0.1:${ghPort0}/slack/${name}`;
 
 function startGitHub(): Promise<number> {
   gh = createServer((req, res) => {
@@ -81,6 +104,25 @@ function startGitHub(): Promise<number> {
         if (!inst) return res.writeHead(404).end("{}");
         if (t![2]) return res.writeHead(201).end(JSON.stringify({ token: `inst-${inst.id}`, expires_at: new Date(Date.now() + 3600_000).toISOString() }));
         return res.end(JSON.stringify(inst));
+      }
+      const om = /^\/orgs\/([^/]+)\/memberships\/([^/]+)$/.exec(req.url ?? "");
+      if (om) {
+        const inst = installs.find((i) => i.account.login === om[1]);
+        if (!inst || req.headers.authorization !== `Bearer inst-${inst.id}`) return res.writeHead(401).end("{}");
+        if (om[1] === "beta-noperm") return res.writeHead(403).end("{}");
+        const role = members[om[1]]?.[om[2]];
+        return role ? res.end(JSON.stringify({ role, state: "active" })) : res.writeHead(404).end("{}");
+      }
+      if (req.url?.startsWith("/slack/") && req.method === "POST") {
+        if (req.url === "/slack/gone") return res.writeHead(404).end("no_service");
+        slackPosts.push(JSON.parse(body));
+        return res.end("ok");
+      }
+      if (req.url === "/graphql" && JSON.parse(body).query.includes("search(")) {
+        const { query, variables } = JSON.parse(body);
+        if (req.headers.authorization !== "Bearer inst-6" || !String(variables.q).startsWith("org:acme ")) return res.end(JSON.stringify({ data: { search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }));
+        const nodes = query.includes("reviewRequests") ? acmeOpen : String(variables.q).includes(`merged:${lastWeek}..`) ? acmeMerged : [];
+        return res.end(JSON.stringify({ data: { search: { issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }));
       }
       if (req.url === "/graphql") {
         const auth = req.headers.authorization ?? "";
@@ -116,6 +158,7 @@ async function waitFor(url: string, ms = 60_000): Promise<void> {
 
 beforeAll(async () => {
   const ghPort = await startGitHub();
+  ghPort0 = ghPort;
   dir = mkdtempSync(join(tmpdir(), "tokstats-e2e-"));
   const cwd = join(__dirname, "..");
   execFileSync(WRANGLER, ["d1", "execute", "tokstats", "--local", "--persist-to", dir, "--file", "schema.sql"], {
@@ -129,6 +172,7 @@ beforeAll(async () => {
       "dev", "--local", "--port", String(port), "--persist-to", dir, "--test-scheduled",
       "--var", `GITHUB_API:http://127.0.0.1:${ghPort}`, "--var", "GITHUB_TOKEN:test-token",
       "--var", "GITHUB_APP_ID:123", "--var", `GITHUB_APP_KEY:${appPem.replace(/\n/g, "")}`, "--var", "GITHUB_APP_SLUG:tokstats-test",
+      "--var", `SLACK_WEBHOOK_PREFIX:http://127.0.0.1:${ghPort}/slack/`, "--var", `SECRETS_KEY:${Buffer.alloc(32, 7).toString("base64")}`,
     ],
     { cwd, stdio: "ignore" },
   );
@@ -392,6 +436,53 @@ describe("tokstats.dev", () => {
       if (me.outcomes.merged_prs_verified === 2) break;
     }
     expect(me.outcomes.merged_prs_verified).toBe(2);
+  });
+
+  it("sets up a team for an org admin and posts the week to Slack", async () => {
+    const hook = { slack_webhook: "http://127.0.0.1:1/x" };
+    expect((await api("PUT", "/api/teams/acme", hook, token)).body.error).toContain("not installed on acme");
+    installs.push({ id: 6, account: { login: "acme" } }, { id: 7, account: { login: "beta" } }, { id: 8, account: { login: "beta-noperm" } });
+    expect((await api("GET", "/github/installed?installation_id=6&setup_action=install")).status).toBe(200);
+    // dev is only a member of beta; an org without the members permission says so.
+    const notAdmin = await api("PUT", "/api/teams/beta", hook, token);
+    expect(notAdmin.status).toBe(403);
+    expect(notAdmin.body.error).toContain("is not an admin of beta");
+    expect((await api("PUT", "/api/teams/beta-noperm", hook, token)).body.error).toContain("Members: read");
+    // A member is not enough; an admin is.
+    expect((await api("PUT", "/api/teams/acme", hook, token)).body.error).toContain("dev is not an admin of acme");
+    members.acme.dev = "admin";
+    expect((await api("PUT", "/api/teams/acme", {}, token)).body.error).toContain("slack_webhook is necessary");
+    expect((await api("PUT", "/api/teams/acme", { slack_webhook: "https://evil.example/x" }, token)).status).toBe(400);
+    expect((await api("PUT", "/api/teams/acme", { slack_webhook: slackUrl("hook1"), settings: { post_hour: 30 } }, token)).status).toBe(400);
+    const put = await api("PUT", "/api/teams/acme", { slack_webhook: slackUrl("hook1"), channel: "#tech", settings: { post_hour: 9 } }, token);
+    expect(put.status).toBe(200);
+    expect(put.body).toMatchObject({ org: "acme", admin: "dev", channel: "#tech", webhook: "set" });
+    expect(put.body.settings.post_hour).toBe(9);
+    expect(JSON.stringify(put.body)).not.toContain("hook1");
+
+    const pre = await api("POST", "/api/teams/acme/preview", undefined, token);
+    expect(pre.status).toBe(200);
+    expect(pre.body.week).toBe(lastWeek);
+    expect(pre.body.text).toContain("*Checked before the merge: 67%* of 3 merged PRs");
+    expect(pre.body.text).toContain("Risky PRs (database, auth, infrastructure) with a human review: 1 of 1");
+    expect(pre.body.text).toContain("Merged in less than 10 minutes with no check: 1");
+    expect(pre.body.text).toContain("|api#9> 3 days, waits for dev");
+    expect(pre.body.text).toContain("Reviews that found something (changes requested or review comments): rev1 (1)");
+    expect(slackPosts.length).toBe(0);
+
+    const post = await api("POST", "/api/teams/acme/post", undefined, token);
+    expect(post.status).toBe(200);
+    expect(slackPosts.length).toBe(1);
+    expect(slackPosts[0].blocks[0].text.text).toContain("Checked before the merge: 67%");
+    expect((await api("GET", "/api/teams/acme", undefined, token)).body.last_post_week).toBe(lastWeek);
+
+    // A webhook that Slack removed: a clear error.
+    await api("PUT", "/api/teams/acme", { slack_webhook: slackUrl("gone") }, token);
+    const gone = await api("POST", "/api/teams/acme/post", undefined, token);
+    expect(gone.status).toBe(502);
+    expect(gone.body.error).toContain("Slack answered 404");
+    expect((await api("DELETE", "/api/teams/acme", undefined, token)).status).toBe(200);
+    expect((await api("GET", "/api/teams/acme", undefined, token)).status).toBe(404);
   });
 
   it("deletes all data of the person", async () => {

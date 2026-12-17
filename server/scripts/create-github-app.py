@@ -40,7 +40,7 @@ def manifest(port: int) -> dict:
         "setup_url": "https://tokstats.dev/github/installed",
         "setup_on_update": True,
         "public": True,
-        "default_permissions": {"pull_requests": "read"},
+        "default_permissions": {"pull_requests": "read", "members": "read"},
         "default_events": [],
     }
 

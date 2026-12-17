@@ -107,3 +107,28 @@ CREATE TABLE IF NOT EXISTS cases (
   updated INTEGER NOT NULL,
   PRIMARY KEY (user_id, url)
 );
+
+-- Teams: a weekly Slack post for a GitHub organization that installed the
+-- App. An admin of the organization sets it up. The webhook URL is encrypted
+-- with SECRETS_KEY (AES-GCM) and the API never gives it back.
+CREATE TABLE IF NOT EXISTS teams (
+  org TEXT PRIMARY KEY,       -- lower case
+  login TEXT NOT NULL,        -- the organization name as the admin wrote it
+  admin_login TEXT NOT NULL,  -- the GitHub login of the admin who set it up last
+  webhook TEXT NOT NULL,
+  channel TEXT,               -- a label for people, for example #tech
+  settings TEXT NOT NULL,     -- JSON (see TeamSettings in src/team.ts)
+  last_post_week TEXT,        -- the Monday of the last week that was posted
+  last_error TEXT,
+  created INTEGER NOT NULL,
+  updated INTEGER NOT NULL
+);
+
+-- The summary of one week for a team (counts, and logins for the recognition).
+CREATE TABLE IF NOT EXISTS team_weeks (
+  org TEXT NOT NULL,
+  week TEXT NOT NULL,         -- Monday, YYYY-MM-DD (UTC)
+  data TEXT NOT NULL,         -- JSON (see TeamWeek in src/team.ts)
+  computed INTEGER NOT NULL,
+  PRIMARY KEY (org, week)
+);

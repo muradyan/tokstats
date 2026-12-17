@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 import time
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from . import __version__, archive, hook, paths, report, schedule, store
 
@@ -288,6 +289,95 @@ def cmd_logins(args) -> int:
     print()
     print("The command makes a secret gist with the code, and deletes it after the check.")
     return 0
+
+
+def _ask_webhook() -> str:
+    url = os.environ.get("TOKSTATS_SLACK_WEBHOOK", "").strip()
+    if url:
+        return url
+    if not sys.stdin.isatty():
+        raise RuntimeError("give the Slack webhook URL in TOKSTATS_SLACK_WEBHOOK, or run the command in a terminal")
+    import getpass
+
+    print("Make an incoming webhook for the channel in Slack: https://api.slack.com/messaging/webhooks")
+    url = getpass.getpass("Slack webhook URL (the input stays hidden): ").strip()
+    if not url:
+        raise RuntimeError("no webhook URL; nothing changed")
+    return url
+
+
+def _team_settings(args) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    if args.hour is not None:
+        out["post_hour"] = args.hour
+    if args.ai_marker:
+        out["ai_marker"] = args.ai_marker
+    if args.ai_bot:
+        out["ai_bots"] = args.ai_bot
+    if args.risky:
+        out["risky"] = args.risky
+    return out
+
+
+def _print_team(t: Dict[str, Any]) -> None:
+    s = t.get("settings") or {}
+    print("Team %s: a Slack post every Monday at %02d:00 UTC%s"
+          % (t["org"], s.get("post_hour", 8), (" to " + t["channel"]) if t.get("channel") else ""))
+    print("  set up by: %s" % t.get("admin"))
+    print("  AI review: a review or comment from %s, or a first line that matches %r"
+          % (", ".join(s.get("ai_bots") or []) or "no bots", s.get("ai_marker")))
+    print("  risky PRs (a human review counts): %s" % ", ".join(s.get("risky") or []))
+    print("  last post: %s" % ("the week of %s" % t["last_post_week"] if t.get("last_post_week") else "none yet"))
+    if t.get("last_error"):
+        print("  last error: %s" % t["last_error"])
+
+
+def cmd_team(args) -> int:
+    from . import server
+
+    org = args.org
+    if not _GITHUB_LOGIN.match(org or ""):
+        raise RuntimeError("give the GitHub organization, for example `tokstats team %s my-org`" % args.action)
+    if args.action == "setup":
+        old = server.team_get(org)
+        body: Dict[str, Any] = {"settings": _team_settings(args)}
+        if args.channel is not None:
+            body["channel"] = args.channel
+        if old is None or args.new_webhook:
+            body["slack_webhook"] = _ask_webhook()
+        t = server.team_put(org, body)
+        _print_team(t)
+        print("\nSee the next post with `tokstats team preview %s`." % org)
+        return 0
+    if args.action == "show":
+        t = server.team_get(org)
+        if t is None:
+            print("%s has no team setup. An admin of %s runs `tokstats team setup %s`." % (org, org, org))
+            return 1
+        _print_team(t)
+        return 0
+    if args.action == "remove":
+        if not args.yes and not _confirm("Stop the weekly post of %s and delete its data on tokstats.dev?" % org):
+            return 1
+        server.team_delete(org)
+        print("removed the team setup of %s" % org)
+        return 0
+    if args.action == "post" and not args.yes:
+        if not _confirm("Post the last full week of %s to its Slack channel now? "
+                        "(The Monday post then skips that week.)" % org):
+            return 1
+    print("Reading the PRs of %s on GitHub. The first time, this takes up to a minute..." % org, file=sys.stderr)
+    res = server.team_preview(org, send=args.action == "post")
+    print(res["text"])
+    if res.get("sent"):
+        print("\nPosted to Slack.")
+    return 0
+
+
+def _confirm(question: str) -> bool:
+    if not sys.stdin.isatty():
+        raise RuntimeError("add --yes to run this without a question")
+    return input(question + " [y/N] ").strip().lower() in ("y", "yes")
 
 
 def cmd_remote(args) -> int:
@@ -580,6 +670,21 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument("--result", help="the text of the result")
     cs.add_argument("--limit", type=int, default=15, help="candidates: how many (default 15)")
     cs.set_defaults(func=cmd_case)
+
+    tm = sub.add_parser("team", help="a weekly Slack post about the PRs of your GitHub organization (for its admins)")
+    tm.add_argument("action", choices=["setup", "show", "preview", "post", "remove"],
+                    help="setup ORG (again to change it); show ORG; preview ORG (no post); post ORG (now); remove ORG")
+    tm.add_argument("org", nargs="?", metavar="ORG")
+    tm.add_argument("--channel", help="setup: a label for the channel, for example '#tech'")
+    tm.add_argument("--hour", type=int, help="setup: the hour (UTC) of the Monday post (default 8)")
+    tm.add_argument("--ai-marker", help="setup: a regular expression for the first line of an AI review comment "
+                    "(default '^\\W*(independent\\s+)?AI review')")
+    tm.add_argument("--ai-bot", action="append", metavar="LOGIN", help="setup: a bot whose review is an AI review (repeat it)")
+    tm.add_argument("--risky", action="append", metavar="LAYER",
+                    help="setup: a layer that needs a human review (repeat it; default database, auth, infrastructure)")
+    tm.add_argument("--new-webhook", action="store_true", help="setup: ask for a new Slack webhook URL")
+    tm.add_argument("--yes", action="store_true", help="post, remove: no question")
+    tm.set_defaults(func=cmd_team)
 
     ul = sub.add_parser("unlink", help="remove the link of this host to tokstats.dev")
     ul.add_argument("--delete", action="store_true", help="also delete all your data on the server")

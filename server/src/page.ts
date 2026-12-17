@@ -86,7 +86,10 @@ export function privacyPage(): string {
 <h2>Third parties</h2>
 <p>The service runs on Cloudflare Workers and Cloudflare D1. It calls the GitHub API to check gists and PRs. It has no ads, no trackers and no analytics.</p>
 <h2>The GitHub App</h2>
-<p>The tokstats.dev GitHub App has one permission: read access to pull requests. When an account or organization installs it, the server uses it only to read the state, the author and the merge date of the PRs that users of tokstats upload. Uninstall it on GitHub at any time.</p>
+<p>The tokstats.dev GitHub App can read pull requests and the members of an organization. It cannot read code or change anything. When an account or organization installs it, the server uses it for two things:</p>
+<ul><li>The PRs that users of tokstats upload: the state, the author, the merge date, the size and the layers. The server reads the file paths to find the layers, but it does not keep them.</li>
+<li>Teams: when an admin of the organization sets up a weekly Slack post (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each week. It keeps counts for each week, the logins for the recognition in the post, and the Slack webhook URL (encrypted). It never keeps PR titles, comments or code. The member list tells the server who is an admin.</li></ul>
+<p>Uninstall the App on GitHub at any time. <code>tokstats team remove ORG</code> deletes the data of a team.</p>
 <h2>Contact</h2>
 <p>Open an issue on <a href="${REPO}/issues">GitHub</a>.</p>`,
   );

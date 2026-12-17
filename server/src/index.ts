@@ -11,8 +11,12 @@ import {
   checkGist,
   checkPrs,
   fetchFacts,
+  NoAccess,
   forgetInstallations,
+  graphql,
   installUrl,
+  orgRole,
+  orgToken,
   installationAccount,
   prOwner,
 } from "./github";
@@ -20,9 +24,26 @@ import { CaseInput, CaseStudy, Effort, MAX_CASES, checkCases } from "./cases";
 import { appPage, homePage, notFoundPage, privacyPage, profilePage } from "./page";
 import { Profile, PrState, computeProfile } from "./profile";
 import { BadRow, DayRow, MAX_ROWS, PR_URL, checkRow } from "./rows";
+import {
+  BadSettings,
+  DEFAULT_SETTINGS,
+  TeamSettings,
+  TeamWeek,
+  addWeeks,
+  checkSettings,
+  mergedPrs,
+  openPrs,
+  slackPayload,
+  slackText,
+  summarizeWeek,
+  waitingList,
+  weekOf,
+} from "./team";
 
 export interface Env extends GitHubEnv {
   DB: D1Database;
+  SECRETS_KEY?: string; // base64, 32 bytes: encrypts the Slack webhook URLs of teams
+  SLACK_WEBHOOK_PREFIX?: string; // a test sets a local mock
 }
 
 const LINK_TTL_MS = 10 * 60_000;
@@ -597,6 +618,211 @@ async function checkAndRecompute(env: Env, limit: number): Promise<void> {
   for (const id of changed) await recomputeProfile(env, id);
 }
 
+// ---------------------------------------------------------------- teams
+
+const SLACK_PREFIX = "https://hooks.slack.com/services/";
+
+async function secretKey(env: Env): Promise<CryptoKey> {
+  if (!env.SECRETS_KEY) throw new Error("SECRETS_KEY is not set");
+  const raw = Uint8Array.from(atob(env.SECRETS_KEY), (c) => c.charCodeAt(0));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+const unb64 = (t: string) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+
+async function seal(env: Env, text: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await secretKey(env), new TextEncoder().encode(text));
+  return `v1:${b64(iv)}:${b64(new Uint8Array(ct))}`;
+}
+
+async function unseal(env: Env, sealed: string): Promise<string> {
+  const [v, iv, ct] = sealed.split(":");
+  if (v !== "v1") throw new Error("unknown secret format");
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, await secretKey(env), unb64(ct));
+  return new TextDecoder().decode(pt);
+}
+
+function checkWebhook(env: Env, url: unknown): string {
+  const prefix = env.SLACK_WEBHOOK_PREFIX || SLACK_PREFIX;
+  if (typeof url !== "string" || !url.startsWith(prefix) || url.length > 300 || !/^[\w/.:-]+$/.test(url)) {
+    throw new BadRow(`slack_webhook must be a Slack incoming webhook URL (${SLACK_PREFIX}...)`);
+  }
+  return url;
+}
+
+interface TeamRow {
+  org: string;
+  login: string;
+  admin_login: string;
+  webhook: string;
+  channel: string | null;
+  settings: string;
+  last_post_week: string | null;
+  last_error: string | null;
+  created: number;
+  updated: number;
+}
+
+class Forbidden extends Error {}
+class SlackError extends Error {}
+
+// The person must be an admin of the organization with the main login or one
+// of the other logins (`tokstats logins`).
+async function teamAdmin(env: Env, a: Auth, org: string): Promise<string> {
+  if (!LOGIN.test(org)) throw new BadRow("the organization name is not valid");
+  const logins = [a.login, ...(await otherLogins(env, a.userId))];
+  for (const login of logins) {
+    if ((await orgRole(env, org, login)) === "admin") return login;
+  }
+  throw new Forbidden(`${logins.join(" or ")} is not an admin of ${org} on GitHub`);
+}
+
+async function teamRow(env: Env, org: string): Promise<TeamRow | null> {
+  return env.DB.prepare("SELECT * FROM teams WHERE org = ?").bind(org.toLowerCase()).first<TeamRow>();
+}
+
+function teamInfo(t: TeamRow) {
+  return {
+    org: t.login,
+    admin: t.admin_login,
+    channel: t.channel,
+    webhook: "set",
+    settings: JSON.parse(t.settings) as TeamSettings,
+    last_post_week: t.last_post_week,
+    last_error: t.last_error,
+  };
+}
+
+async function putTeam(req: Request, env: Env, a: Auth, org: string): Promise<Response> {
+  const admin = await teamAdmin(env, a, org);
+  const body = await readJson(req);
+  const old = await teamRow(env, org);
+  if (!old && !body?.slack_webhook) return err("slack_webhook is necessary for a new team");
+  const webhook = body?.slack_webhook ? await seal(env, checkWebhook(env, body.slack_webhook)) : old!.webhook;
+  const channel = body?.channel === undefined ? (old?.channel ?? null) : String(body.channel ?? "").slice(0, 80) || null;
+  const settings = checkSettings(body?.settings ?? {}, old ? JSON.parse(old.settings) : DEFAULT_SETTINGS);
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO teams (org, login, admin_login, webhook, channel, settings, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(org) DO UPDATE SET admin_login = excluded.admin_login, webhook = excluded.webhook, channel = excluded.channel,
+       settings = excluded.settings, updated = excluded.updated`,
+  )
+    .bind(org.toLowerCase(), org, admin, webhook, channel, JSON.stringify(settings), now, now)
+    .run();
+  // Other settings give other numbers: compute the weeks again.
+  if (old && old.settings !== JSON.stringify(settings)) await env.DB.prepare("DELETE FROM team_weeks WHERE org = ?").bind(org.toLowerCase()).run();
+  return json(teamInfo((await teamRow(env, org))!));
+}
+
+async function getTeam(env: Env, a: Auth, org: string): Promise<Response> {
+  await teamAdmin(env, a, org);
+  const t = await teamRow(env, org);
+  if (!t) return err(`${org} has no team setup; run \`tokstats team setup ${org}\``, 404);
+  return json(teamInfo(t));
+}
+
+async function deleteTeam(env: Env, a: Auth, org: string): Promise<Response> {
+  await teamAdmin(env, a, org);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM teams WHERE org = ?").bind(org.toLowerCase()),
+    env.DB.prepare("DELETE FROM team_weeks WHERE org = ?").bind(org.toLowerCase()),
+  ]);
+  return json({ deleted: true });
+}
+
+async function storedWeek(env: Env, org: string, week: string): Promise<TeamWeek | null> {
+  const r = await env.DB.prepare("SELECT data FROM team_weeks WHERE org = ? AND week = ?").bind(org, week).first<{ data: string }>();
+  return r ? (JSON.parse(r.data) as TeamWeek) : null;
+}
+
+// The post for one full week: that week again from GitHub, the 4 weeks before
+// it from the database, and the open PRs now. A week that is not in the
+// database comes from GitHub, but at most `backfill` of them: one week takes
+// up to 30 seconds for a large organization.
+async function teamPost(env: Env, t: TeamRow, week: string, backfill: number): Promise<{ week: TeamWeek; parts: string[] }> {
+  const s = JSON.parse(t.settings) as TeamSettings;
+  const token = await orgToken(env, t.login);
+  const gql = (q: string, v: Record<string, unknown>) => graphql(env, token, q, v);
+  const store = (w: TeamWeek) =>
+    env.DB.prepare("INSERT OR REPLACE INTO team_weeks (org, week, data, computed) VALUES (?, ?, ?, ?)")
+      .bind(t.org, w.week, JSON.stringify(w), Date.now())
+      .run();
+  const w = summarizeWeek(week, await mergedPrs(gql, t.login, week), s);
+  await store(w);
+  const before: TeamWeek[] = [];
+  for (let i = 1; i <= 4; i++) {
+    const wk = addWeeks(week, -i);
+    let x = await storedWeek(env, t.org, wk);
+    if (!x && backfill > 0) {
+      backfill -= 1;
+      x = summarizeWeek(wk, await mergedPrs(gql, t.login, wk), s);
+      await store(x);
+    }
+    if (x) before.push(x);
+    else break;
+  }
+  const waiting = waitingList(await openPrs(gql, t.login), s, Date.now());
+  return { week: w, parts: slackText(t.login, w, before, waiting, s) };
+}
+
+async function sendSlack(env: Env, t: TeamRow, parts: string[]): Promise<void> {
+  const res = await fetch(await unseal(env, t.webhook), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(slackPayload(parts)),
+  });
+  if (!res.ok) {
+    const why = (await res.text()).slice(0, 100);
+    throw new SlackError(`Slack answered ${res.status} (${why}); run \`tokstats team setup ${t.login}\` with a new webhook`);
+  }
+}
+
+async function teamPreview(env: Env, a: Auth, org: string, send: boolean): Promise<Response> {
+  await teamAdmin(env, a, org);
+  const t = await teamRow(env, org);
+  if (!t) return err(`${org} has no team setup; run \`tokstats team setup ${org}\``, 404);
+  const week = addWeeks(weekOf(Date.now()), -1);
+  const p = await teamPost(env, t, week, 1);
+  if (send) {
+    await sendSlack(env, t, p.parts);
+    await env.DB.prepare("UPDATE teams SET last_post_week = ?, last_error = NULL WHERE org = ?").bind(week, t.org).run();
+  }
+  return json({ org: t.login, week, sent: send, text: p.parts.join("\n\n"), data: p.week });
+}
+
+async function teamRoute(fn: () => Promise<Response>): Promise<Response> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof Forbidden || e instanceof NoAccess) return err(e.message, 403);
+    if (e instanceof BadSettings) return err(e.message);
+    if (e instanceof GitHubBusy) return err(e.message, 503);
+    if (e instanceof SlackError) return err(e.message, 502);
+    throw e;
+  }
+}
+
+// Each hour on Monday: post the last full week for the teams whose hour came.
+export async function postTeams(env: Env, now = Date.now()): Promise<void> {
+  const d = new Date(now);
+  if (d.getUTCDay() !== 1) return;
+  const week = addWeeks(weekOf(now), -1);
+  const rows = await env.DB.prepare("SELECT * FROM teams WHERE last_post_week IS NULL OR last_post_week < ?").bind(week).all<TeamRow>();
+  for (const t of rows.results) {
+    if (d.getUTCHours() < (JSON.parse(t.settings) as TeamSettings).post_hour) continue;
+    try {
+      const p = await teamPost(env, t, week, 4);
+      await sendSlack(env, t, p.parts);
+      await env.DB.prepare("UPDATE teams SET last_post_week = ?, last_error = NULL WHERE org = ?").bind(week, t.org).run();
+    } catch (e) {
+      console.error(`team ${t.org}:`, e);
+      await env.DB.prepare("UPDATE teams SET last_error = ? WHERE org = ?").bind(String((e as Error).message ?? e).slice(0, 300), t.org).run();
+    }
+  }
+}
+
 // ---------------------------------------------------------------- public pages
 
 async function publicProfile(env: Env, login: string): Promise<Profile | null> {
@@ -632,6 +858,17 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (method === "POST" && path === "/api/logins") return loginsStart(req, env, a);
     const lm = /^\/api\/logins\/([^/]+)$/.exec(path);
     if (method === "DELETE" && lm) return loginsRemove(env, a, decodeURIComponent(lm[1]), ctx);
+    const tm = /^\/api\/teams\/([^/]+)(\/preview|\/post)?$/.exec(path);
+    if (tm) {
+      const org = decodeURIComponent(tm[1]);
+      return teamRoute(() => {
+        if (!tm[2] && method === "GET") return getTeam(env, a, org);
+        if (!tm[2] && method === "PUT") return putTeam(req, env, a, org);
+        if (!tm[2] && method === "DELETE") return deleteTeam(env, a, org);
+        if (tm[2] && method === "POST") return teamPreview(env, a, org, tm[2] === "/post");
+        return Promise.resolve(err("method not allowed", 405));
+      });
+    }
     return err("not found", 404);
   }
 
@@ -669,8 +906,14 @@ export default {
     }
   },
 
-  // Each hour: check new and open PRs, then update the profiles with changes.
+  // Each hour: the Monday team posts, then check new and open PRs and update
+  // the profiles with changes.
   async scheduled(_event: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+    try {
+      await postTeams(env);
+    } catch (e) {
+      console.error("team posts:", e);
+    }
     await checkAndRecompute(env, 2000);
   },
 };

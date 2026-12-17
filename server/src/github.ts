@@ -167,7 +167,7 @@ export async function installationAccount(env: GitHubEnv, id: number): Promise<s
   return i.account?.login ?? null;
 }
 
-async function installationToken(env: GitHubEnv, id: number): Promise<string> {
+export async function installationToken(env: GitHubEnv, id: number): Promise<string> {
   const c = tokenCache.get(id);
   if (c && c.expires - Date.now() > 5 * 60_000) return c.token;
   const res = await appFetch(env, `/app/installations/${id}/access_tokens`, { method: "POST" });
@@ -332,4 +332,47 @@ export async function fetchFacts(env: GitHubEnv, urls: string[]): Promise<PrFact
     const data = ((await res.json()) as { data?: Record<string, any> }).data ?? {};
     return part.map((url, i) => factsOf(url, data[`p${i}`]?.pullRequest, data[`p${i}`]?.isPrivate));
   });
+}
+
+// ---------------------------------------------------------------- organizations (teams)
+
+export class NoAccess extends Error {}
+
+export async function graphql(env: GitHubEnv, token: string, query: string, variables: Record<string, unknown> = {}): Promise<any> {
+  const res = await fetch(`${env.GITHUB_API}/graphql`, {
+    method: "POST",
+    headers: { ...headers(env, token), "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (res.status === 403 || res.status === 429) throw new GitHubBusy("GitHub refused the query for now (rate limit); try again later");
+  if (!res.ok) throw new Error(`GitHub GraphQL answered ${res.status}`);
+  const body = (await res.json()) as { data?: any; errors?: { message: string }[] };
+  if (!body.data) throw new Error("GitHub GraphQL: " + (body.errors?.[0]?.message ?? "no data"));
+  return body.data;
+}
+
+// The installation token of an organization that installed the App.
+export async function orgToken(env: GitHubEnv, org: string): Promise<string> {
+  const id = (await installations(env)).get(org.toLowerCase());
+  if (!id) throw new NoAccess(`the tokstats.dev GitHub App is not installed on ${org}`);
+  return installationToken(env, id);
+}
+
+// The role of a login in an organization: "admin", "member" or null. The App
+// needs the organization permission "Members: read" for this call.
+export async function orgRole(env: GitHubEnv, org: string, login: string): Promise<"admin" | "member" | null> {
+  const token = await orgToken(env, org);
+  const res = await fetch(`${env.GITHUB_API}/orgs/${encodeURIComponent(org)}/memberships/${encodeURIComponent(login)}`, {
+    headers: headers(env, token),
+  });
+  if (res.status === 404) return null;
+  if (res.status === 403) {
+    throw new NoAccess(
+      `the tokstats.dev GitHub App cannot read the members of ${org}; an owner of ${org} must accept the new "Members: read" permission`,
+    );
+  }
+  if (!res.ok) throw new Error(`GitHub answered ${res.status} for the membership`);
+  const m = (await res.json()) as { role?: string; state?: string };
+  if (m.state !== "active") return null;
+  return m.role === "admin" ? "admin" : "member";
 }

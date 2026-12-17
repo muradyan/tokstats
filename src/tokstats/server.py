@@ -13,6 +13,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional
@@ -74,14 +75,14 @@ def _request(method: str, url: str, body: Any = None, token: Optional[str] = Non
     return json.loads(text) if text else {}
 
 
-def _api(method: str, path: str, body: Any = None, auth: bool = True) -> Any:
+def _api(method: str, path: str, body: Any = None, auth: bool = True, timeout: int = 60) -> Any:
     link = link_config()
     token = None
     if auth:
         token = link.get("token")
         if not token:
             raise RuntimeError("this host is not linked; run `tokstats link` first")
-    return _request(method, server_url() + path, body, token)
+    return _request(method, server_url() + path, body, token, timeout=timeout)
 
 
 # ---------------------------------------------------------------- day rows
@@ -322,6 +323,36 @@ def logins_remove(login: str) -> List[str]:
     else:
         paths.save_other_logins([x for x in paths.other_logins() if x.lower() != login.lower()])
     return paths.other_logins()
+
+
+# ---------------------------------------------------------------- teams
+
+
+def _team_path(org: str, extra: str = "") -> str:
+    return "/api/teams/%s%s" % (urllib.parse.quote(org, safe=""), extra)
+
+
+def team_get(org: str) -> Optional[Dict[str, Any]]:
+    """The team setup of an organization, or None when it has none."""
+    try:
+        return _api("GET", _team_path(org))
+    except RuntimeError as exc:
+        if "has no team setup" in str(exc):
+            return None
+        raise
+
+
+def team_put(org: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return _api("PUT", _team_path(org), body)
+
+
+def team_delete(org: str) -> Dict[str, Any]:
+    return _api("DELETE", _team_path(org))
+
+
+def team_preview(org: str, send: bool = False) -> Dict[str, Any]:
+    # The first preview reads 5 weeks of PRs from GitHub: give it time.
+    return _api("POST", _team_path(org, "/post" if send else "/preview"), timeout=300)
 
 
 def publish(public: bool = True) -> Dict[str, Any]:

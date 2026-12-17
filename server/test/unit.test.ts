@@ -6,6 +6,7 @@ import { appJwt, factsOf, factsQuery, prOwner, prQuery } from "../src/github";
 import { isGenerated, layersOf, prSize } from "../src/layers";
 import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
+import { BadSettings, DEFAULT_SETTINGS, GhPr, addWeeks, checkSettings, prCheck, slackPayload, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
   const b = new Uint8Array(36);
@@ -271,5 +272,114 @@ describe("case studies", () => {
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain("hidden");
+  });
+});
+
+// ---------------------------------------------------------------- teams
+
+function teamPr(n: number, o: Partial<GhPr> = {}): GhPr {
+  return {
+    number: n,
+    url: `https://github.com/acme/${o.repository?.nameWithOwner?.split("/")[1] ?? "api"}/pull/${n}`,
+    repository: { nameWithOwner: "acme/api" },
+    author: { login: "ann", __typename: "User" },
+    createdAt: "2026-12-08T09:00:00Z",
+    mergedAt: "2026-12-08T09:05:00Z",
+    additions: 40,
+    deletions: 10,
+    changedFiles: 1,
+    files: { nodes: [{ path: "src/orders.py", additions: 40, deletions: 10 }] },
+    reviews: { nodes: [] },
+    comments: { nodes: [] },
+    ...o,
+  };
+}
+
+describe("teams", () => {
+  const s = DEFAULT_SETTINGS;
+
+  it("finds the Monday of a week", () => {
+    expect(weekOf(Date.parse("2026-12-17T10:00:00Z"))).toBe("2026-12-14");
+    expect(weekOf(Date.parse("2026-12-14T00:00:00Z"))).toBe("2026-12-14");
+    expect(weekOf(Date.parse("2026-12-13T23:59:00Z"))).toBe("2026-12-07");
+    expect(addWeeks("2026-12-14", -1)).toBe("2026-12-07");
+  });
+
+  it("checks the settings", () => {
+    expect(checkSettings({ ai_bots: ["claude[bot]"] }).ai_bots).toEqual(["claude"]);
+    expect(() => checkSettings({ ai_marker: "(" })).toThrow(BadSettings);
+    expect(() => checkSettings({ risky: ["tests"] })).toThrow(BadSettings);
+    expect(() => checkSettings({ post_hour: 24 })).toThrow(BadSettings);
+  });
+
+  it("counts AI reviews by marker or bot, and human reviews before the merge only", () => {
+    const merged = Date.parse("2026-12-08T10:00:00Z");
+    const marker = teamPr(1, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:30:00Z", body: "## AI review (independent agent)\nok" }] } });
+    expect(prCheck(marker, s, merged)).toEqual({ ai: true, human: false, found: [] });
+    const late = teamPr(2, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T11:00:00Z", body: "AI review: fine" }] } });
+    expect(prCheck(late, s, merged).ai).toBe(false);
+    const bot = teamPr(3, { reviews: { nodes: [{ author: { login: "coderabbitai", __typename: "Bot" }, state: "COMMENTED", submittedAt: "2026-12-08T09:10:00Z", body: "Walkthrough" }] } });
+    expect(prCheck(bot, s, merged)).toEqual({ ai: true, human: false, found: [] });
+    const human = teamPr(4, {
+      reviews: { nodes: [
+        { author: { login: "ann" }, state: "COMMENTED", submittedAt: "2026-12-08T09:10:00Z", body: "self" },
+        { author: { login: "bob" }, state: "CHANGES_REQUESTED", submittedAt: "2026-12-08T09:20:00Z", body: "" },
+        { author: { login: "cid" }, state: "APPROVED", submittedAt: "2026-12-08T09:40:00Z", body: "", comments: { totalCount: 0 } },
+        { author: { login: "dan" }, state: "PENDING", submittedAt: null, body: "" },
+      ] },
+    });
+    expect(prCheck(human, s, merged)).toEqual({ ai: false, human: true, found: ["bob"] });
+  });
+
+  it("sums a week without PR counts for each person in the text", () => {
+    const prs = [
+      teamPr(1, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review: approve" }] } }),
+      teamPr(2, { createdAt: "2026-12-08T08:00:00Z", files: { nodes: [{ path: "db/migrations/1.sql", additions: 40, deletions: 10 }] },
+        reviews: { nodes: [{ author: { login: "bob" }, state: "APPROVED", submittedAt: "2026-12-08T08:30:00Z", body: "", comments: { totalCount: 2 } }] } }),
+      teamPr(3, { files: { nodes: [{ path: "terraform/main.tf", additions: 40, deletions: 10 }] } }),
+      teamPr(4, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review" }] } }),
+      teamPr(5, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review" }] } }),
+      teamPr(6, { author: { login: "dependabot", __typename: "Bot" } }),
+      teamPr(7, { author: { login: "bob", __typename: "User" }, repository: { nameWithOwner: "acme/web" },
+        comments: { nodes: [{ author: { login: "bob" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review" }] } }),
+      teamPr(1, {}), // the same PR two times
+    ];
+    const w = summarizeWeek("2026-12-07", prs, s);
+    expect(w).toMatchObject({ merged: 6, bot_prs: 1, repos: 2, people: 2, checked: 5, ai: 4, human: 1, risky: 2, risky_human: 1, fast_unchecked: 1 });
+    expect(w.by_author).toEqual({ ann: [5, 4], bob: [1, 1] });
+    expect(w.found).toEqual({ bob: 1 });
+
+    const prev = { ...w, week: "2026-11-30", checked: 3, by_author: { ann: [2, 2], bob: [3, 3] } as Record<string, [number, number]> };
+    const text = slackText("acme", { ...w, by_author: { ann: [5, 4], bob: [3, 3] } }, [prev], { list: [
+      { url: "https://github.com/acme/api/pull/9", repo: "api", number: 9, days: 3, waits_for: ["cid"] },
+    ], stale: 2 }, s).join("\n\n");
+    expect(text).toContain("*Checked before the merge: 83%* of 6 merged PRs (the 4-week median is 50%)");
+    expect(text).toContain("Risky PRs (database, auth, infrastructure) with a human review: 1 of 2");
+    expect(text).toContain("<https://github.com/acme/api/pull/9|api#9> 3 days, waits for cid");
+    expect(text).toContain("Reviews that found something (changes requested or review comments): bob (1)");
+    expect(text).toContain("All PRs checked (3 or more PRs): bob (3 PRs, 2 weeks in a row)");
+    expect(text).not.toContain("ann (");
+    expect(text).toContain("2 open PRs are older than 30 days.");
+    const payload = slackPayload(slackText("acme", w, [], { list: [], stale: 0 }, s)) as any;
+    expect(payload.blocks[0].type).toBe("section");
+    expect(payload.text).not.toContain("*");
+  });
+
+  it("lists open PRs that wait for a check, oldest first", () => {
+    const now = Date.parse("2026-12-17T12:00:00Z");
+    const open = [
+      teamPr(1, { mergedAt: null, createdAt: "2026-12-15T09:00:00Z" }),
+      teamPr(2, { mergedAt: null, createdAt: "2026-12-10T09:00:00Z", reviewRequests: { nodes: [{ requestedReviewer: { login: "bob" } }, { requestedReviewer: { name: "backend" } }] } }),
+      teamPr(3, { mergedAt: null, createdAt: "2026-12-17T09:00:00Z" }), // less than 1 day
+      teamPr(4, { mergedAt: null, createdAt: "2026-12-09T09:00:00Z", comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-09T10:00:00Z", body: "AI review" }] } }),
+      teamPr(5, { mergedAt: null, createdAt: "2026-12-01T09:00:00Z", author: { login: "renovate", __typename: "Bot" } }),
+      teamPr(6, { mergedAt: null, createdAt: "2025-01-01T09:00:00Z" }), // stale
+    ];
+    const wl = waitingList(open, s, now);
+    expect(wl.list.map((w) => [w.number, w.days, w.waits_for])).toEqual([
+      [2, 7, ["bob", "backend"]],
+      [1, 2, []],
+    ]);
+    expect(wl.stale).toBe(1);
   });
 });

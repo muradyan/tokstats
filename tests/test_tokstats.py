@@ -568,3 +568,47 @@ def test_case_add_asks_claude_and_sends_the_story(env, monkeypatch, capsys):
     # a PR that is not a merged PR of the person is refused before anything is sent
     assert main(["case", "add", "https://github.com/dev/shop/pull/99", "--yes"]) == 1
     assert len(sent) == 1
+
+
+def test_team_setup_asks_for_the_webhook_only_for_a_new_team(env, monkeypatch, capsys):
+    from tokstats import server
+
+    paths.save_config(dict(paths.load_config(), link={"server": "https://t", "login": "dev", "token": "tsk_x"}))
+    calls = []
+    teams = {}
+
+    def fake_api(method, path, body=None, auth=True, timeout=60):
+        calls.append((method, path, body))
+        if method == "GET":
+            if "acme" not in teams:
+                raise RuntimeError("GET %s: acme has no team setup; run `tokstats team setup acme`" % path)
+            return teams["acme"]
+        if method == "PUT":
+            t = {"org": "acme", "admin": "dev", "channel": body.get("channel", "#tech"), "webhook": "set",
+                 "settings": dict({"post_hour": 8, "ai_bots": ["claude"], "ai_marker": "AI review",
+                                   "risky": ["database"]}, **body["settings"]),
+                 "last_post_week": None, "last_error": None}
+            teams["acme"] = t
+            return t
+        if path.endswith("/preview"):
+            return {"text": "*Checked before the merge: 80%*", "sent": False}
+        if path.endswith("/post"):
+            return {"text": "*Checked before the merge: 80%*", "sent": True}
+        return {"deleted": True}
+
+    monkeypatch.setattr(server, "_api", fake_api)
+    monkeypatch.setenv("TOKSTATS_SLACK_WEBHOOK", "https://hooks.slack.com/services/T/B/x")
+    assert main(["team", "setup", "acme", "--channel", "#tech", "--hour", "9", "--ai-bot", "coderabbitai"]) == 0
+    put = [c for c in calls if c[0] == "PUT"][0][2]
+    assert put["slack_webhook"].endswith("/x") and put["settings"] == {"post_hour": 9, "ai_bots": ["coderabbitai"]}
+    out = capsys.readouterr().out
+    assert "every Monday at 09:00 UTC to #tech" in out and "hooks.slack.com" not in out
+    # Again: the webhook stays, unless --new-webhook
+    assert main(["team", "setup", "acme", "--hour", "7"]) == 0
+    assert "slack_webhook" not in [c for c in calls if c[0] == "PUT"][1][2]
+    assert main(["team", "preview", "acme"]) == 0
+    assert "80%" in capsys.readouterr().out
+    assert main(["team", "post", "acme", "--yes"]) == 0
+    assert "Posted to Slack." in capsys.readouterr().out
+    assert main(["team", "remove", "acme", "--yes"]) == 0
+    assert main(["team", "setup", "not a login"]) == 1
