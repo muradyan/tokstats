@@ -833,7 +833,7 @@ async function teamScreen(req: Request, env: Env, a: Auth, org: string, origin: 
   if (!t) return err(`${org} has no team setup; run \`tokstats team setup ${org}\``, 404);
   const body = await readJson(req).catch(() => ({}));
   if (body?.off) {
-    await env.DB.prepare("UPDATE teams SET screen_hash = NULL, live = NULL WHERE org = ?").bind(t.org).run();
+    await env.DB.prepare("UPDATE teams SET screen_hash = NULL WHERE org = ?").bind(t.org).run();
     return json({ screen: false });
   }
   const key = randomToken(24);
