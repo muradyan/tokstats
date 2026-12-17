@@ -113,6 +113,15 @@ function startGitHub(): Promise<number> {
         const role = members[om[1]]?.[om[2]];
         return role ? res.end(JSON.stringify({ role, state: "active" })) : res.writeHead(404).end("{}");
       }
+      if (req.url === "/login/oauth/access_token" && req.method === "POST") {
+        const b = JSON.parse(body);
+        if (b.client_id !== "Iv-test" || b.client_secret !== "oauth-secret") return res.end(JSON.stringify({ error: "incorrect_client_credentials" }));
+        return res.end(JSON.stringify(b.code === "bad" ? { error: "bad_verification_code" } : { access_token: `user-${b.code}` }));
+      }
+      if (req.url === "/user") {
+        const login = /^Bearer user-(\w+)$/.exec(req.headers.authorization ?? "")?.[1];
+        return login ? res.end(JSON.stringify({ id: githubIds[login] ?? 1, login })) : res.writeHead(401).end("{}");
+      }
       if (req.url?.startsWith("/slack/") && req.method === "POST") {
         if (req.url === "/slack/gone") return res.writeHead(404).end("no_service");
         slackPosts.push(JSON.parse(body));
@@ -173,6 +182,7 @@ beforeAll(async () => {
       "dev", "--local", "--port", String(port), "--persist-to", dir, "--test-scheduled",
       "--var", `GITHUB_API:http://127.0.0.1:${ghPort}`, "--var", "GITHUB_TOKEN:test-token",
       "--var", "GITHUB_APP_ID:123", "--var", `GITHUB_APP_KEY:${appPem.replace(/\n/g, "")}`, "--var", "GITHUB_APP_SLUG:tokstats-test",
+      "--var", `GITHUB_WEB:http://127.0.0.1:${ghPort}`, "--var", "GITHUB_APP_CLIENT_ID:Iv-test", "--var", "GITHUB_APP_CLIENT_SECRET:oauth-secret",
       "--var", `SLACK_WEBHOOK_PREFIX:http://127.0.0.1:${ghPort}/slack/`, "--var", `SECRETS_KEY:${Buffer.alloc(32, 7).toString("base64")}`,
     ],
     { cwd, stdio: "ignore" },
@@ -502,6 +512,44 @@ describe("tokstats.dev", () => {
     expect((await fetch(local(sc2.body.url))).status).toBe(200);
     expect((await api("POST", "/api/teams/acme/screen", { off: true }, token)).body.screen).toBe(false);
     expect((await fetch(local(sc2.body.url))).status).toBe(404);
+
+    // The team page for members: sign in with GitHub.
+    const get = (path: string, cookie = "") => fetch(base + path, { redirect: "manual", headers: cookie ? { Cookie: cookie } : {} });
+    let r = await get("/t/acme");
+    expect(r.status).toBe(302);
+    expect(r.headers.get("Location")).toBe("/auth/github?next=%2Ft%2Facme");
+    const signIn = async (code: string): Promise<string> => {
+      const start = await get("/auth/github?next=/t/acme");
+      expect(start.status).toBe(302);
+      const state = new URL(start.headers.get("Location")!).searchParams.get("state")!;
+      expect(start.headers.get("Location")).toContain("client_id=Iv-test");
+      const stateCookie = start.headers.getSetCookie()[0].split(";")[0];
+      expect((await get(`/auth/github/callback?code=${code}&state=wrong`, stateCookie)).status).toBe(400);
+      const cb = await get(`/auth/github/callback?code=${code}&state=${state}`, stateCookie);
+      expect(cb.status).toBe(302);
+      expect(cb.headers.get("Location")).toBe("/t/acme");
+      const session = cb.headers.getSetCookie().find((c) => c.startsWith("ts_session="))!;
+      expect(session).toContain("HttpOnly");
+      return session.split(";")[0];
+    };
+    const devCookie = await signIn("dev");
+    r = await get("/t/acme", devCookie);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Cache-Control")).toBe("private, no-store");
+    const member = await r.text();
+    expect(member).toContain("acme · PRs");
+    expect(member).toContain("signed in as dev");
+    // mallory is not a member of acme
+    const malloryCookie = await signIn("mallory");
+    r = await get("/t/acme", malloryCookie);
+    expect(r.status).toBe(403);
+    expect(await r.text()).toContain("mallory is not a member of acme on GitHub");
+    expect((await get("/t/nosuchteam", devCookie)).status).toBe(404);
+    // sign out: the session stops
+    r = await get("/auth/logout?next=/t/acme", devCookie);
+    expect(r.status).toBe(302);
+    expect(r.headers.getSetCookie()[0]).toContain("Max-Age=0");
+    expect((await get("/t/acme", devCookie)).status).toBe(302);
 
     // A webhook that Slack removed: a clear error.
     await api("PUT", "/api/teams/acme", { slack_webhook: slackUrl("gone") }, token);

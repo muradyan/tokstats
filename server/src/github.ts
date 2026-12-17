@@ -14,6 +14,9 @@ export interface GitHubEnv {
   GITHUB_APP_ID?: string; // the tokstats.dev GitHub App
   GITHUB_APP_KEY?: string; // its private key, PEM (PKCS#1 or PKCS#8)
   GITHUB_APP_SLUG?: string; // github.com/apps/<slug>
+  GITHUB_APP_CLIENT_ID?: string; // the OAuth client of the App: "Sign in with GitHub" for team pages
+  GITHUB_APP_CLIENT_SECRET?: string;
+  GITHUB_WEB?: string; // https://github.com (a test sets a local mock)
 }
 
 export const LINK_FILE = "tokstats-link.txt";
@@ -381,4 +384,31 @@ export async function orgRole(env: GitHubEnv, org: string, login: string): Promi
   const m = (await res.json()) as { role?: string; state?: string };
   if (m.state !== "active") return null;
   return m.role === "admin" ? "admin" : "member";
+}
+
+// ---------------------------------------------------------------- sign in with GitHub
+
+export function oauthConfigured(env: GitHubEnv): boolean {
+  return !!(env.GITHUB_APP_CLIENT_ID && env.GITHUB_APP_CLIENT_SECRET);
+}
+
+export function oauthUrl(env: GitHubEnv, redirect: string, state: string): string {
+  const q = new URLSearchParams({ client_id: env.GITHUB_APP_CLIENT_ID ?? "", redirect_uri: redirect, state, allow_signup: "false" });
+  return `${env.GITHUB_WEB || "https://github.com"}/login/oauth/authorize?${q}`;
+}
+
+// Change the code from GitHub into the GitHub user. The server uses the user
+// token only for this one call and does not keep it.
+export async function oauthUser(env: GitHubEnv, code: string, redirect: string): Promise<{ id: number; login: string }> {
+  const res = await fetch(`${env.GITHUB_WEB || "https://github.com"}/login/oauth/access_token`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "tokstats-server" },
+    body: JSON.stringify({ client_id: env.GITHUB_APP_CLIENT_ID, client_secret: env.GITHUB_APP_CLIENT_SECRET, code, redirect_uri: redirect }),
+  });
+  const t = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string };
+  if (!t.access_token) throw new LinkError(`GitHub refused the sign-in (${t.error ?? res.status})`);
+  const u = await fetch(`${env.GITHUB_API}/user`, { headers: headers(env, t.access_token) });
+  if (!u.ok) throw new LinkError(`GitHub answered ${u.status} for the user`);
+  const user = (await u.json()) as { id: number; login: string };
+  return { id: user.id, login: user.login };
 }

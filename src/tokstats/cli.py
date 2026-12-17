@@ -320,6 +320,8 @@ def _team_settings(args) -> Dict[str, Any]:
 
 
 def _print_team(t: Dict[str, Any]) -> None:
+    from . import server
+
     s = t.get("settings") or {}
     if t.get("webhook") == "none":
         print("Team %s: no Slack post (no webhook; `--new-webhook` adds one)" % t["org"])
@@ -331,6 +333,7 @@ def _print_team(t: Dict[str, Any]) -> None:
           % (", ".join(s.get("ai_bots") or []) or "no bots", s.get("ai_marker")))
     print("  risky PRs (a human review counts): %s" % ", ".join(s.get("risky") or []))
     print("  last post: %s" % ("the week of %s" % t["last_post_week"] if t.get("last_post_week") else "none yet"))
+    print("  team page (for members of %s on GitHub): %s/t/%s" % (t["org"], server.server_url(), t["org"]))
     print("  screen link: %s" % ("on (`tokstats team screen %s --off` stops it)" % t["org"] if t.get("screen")
                                  else "off (`tokstats team screen %s` makes one)" % t["org"]))
     if t.get("last_error"):

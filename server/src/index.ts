@@ -15,13 +15,16 @@ import {
   forgetInstallations,
   graphql,
   installUrl,
+  oauthConfigured,
+  oauthUrl,
+  oauthUser,
   orgRole,
   orgToken,
   installationAccount,
   prOwner,
 } from "./github";
 import { CaseInput, CaseStudy, Effort, MAX_CASES, checkCases } from "./cases";
-import { TeamLive, appPage, homePage, notFoundPage, privacyPage, profilePage, teamScreenPage } from "./page";
+import { TeamLive, appPage, homePage, notFoundPage, privacyPage, profilePage, teamNoAccessPage, teamScreenPage } from "./page";
 import { Profile, PrState, computeProfile } from "./profile";
 import { BadRow, DayRow, MAX_ROWS, PR_URL, checkRow } from "./rows";
 import {
@@ -839,15 +842,9 @@ async function teamScreen(req: Request, env: Env, a: Auth, org: string, origin: 
   return json({ screen: true, url: `${origin}/t/${encodeURIComponent(t.login)}/${key}` });
 }
 
-async function screenPage(env: Env, org: string, key: string): Promise<Response> {
-  const t = LOGIN.test(org) && /^[\w-]{20,64}$/.test(key) ? await teamRow(env, org) : null;
-  if (!t || !t.screen_hash || t.screen_hash !== (await sha256(key))) return html(notFoundPage(), 404);
-  const rows = await env.DB.prepare("SELECT data FROM team_weeks WHERE org = ? ORDER BY week DESC LIMIT 9").bind(t.org).all<{ data: string }>();
-  const weeks = rows.results.map((r) => JSON.parse(r.data) as TeamWeek);
-  const current = weekOf(Date.now());
-  const now = weeks.find((w) => w.week === current) ?? null;
-  const page = teamScreenPage(t.login, storedSettings(t.settings), now, weeks, t.live ? (JSON.parse(t.live) as TeamLive) : null);
-  return new Response(page, {
+function pageResponse(body: string, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(body, {
+    status,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "private, no-store",
@@ -855,13 +852,127 @@ async function screenPage(env: Env, org: string, key: string): Promise<Response>
       "X-Content-Type-Options": "nosniff",
       "X-Robots-Tag": "noindex, nofollow",
       "Referrer-Policy": "no-referrer",
+      ...extra,
     },
   });
 }
 
-// Each hour: update the screens (current week, open PRs, one missing earlier week).
+async function renderTeam(env: Env, t: TeamRow, viewer: string | null): Promise<Response> {
+  const rows = await env.DB.prepare("SELECT data FROM team_weeks WHERE org = ? ORDER BY week DESC LIMIT 9").bind(t.org).all<{ data: string }>();
+  const weeks = rows.results.map((r) => JSON.parse(r.data) as TeamWeek);
+  const current = weekOf(Date.now());
+  const now = weeks.find((w) => w.week === current) ?? null;
+  return pageResponse(teamScreenPage(t.login, storedSettings(t.settings), now, weeks, t.live ? (JSON.parse(t.live) as TeamLive) : null, viewer));
+}
+
+// The secret link for an office screen: no sign-in.
+async function screenPage(env: Env, org: string, key: string): Promise<Response> {
+  const t = LOGIN.test(org) && /^[\w-]{20,64}$/.test(key) ? await teamRow(env, org) : null;
+  if (!t || !t.screen_hash || t.screen_hash !== (await sha256(key))) return html(notFoundPage(), 404);
+  return renderTeam(env, t, null);
+}
+
+// ---------------------------------------------------------------- sign in with GitHub (team pages)
+
+const SESSION_COOKIE = "ts_session";
+const STATE_COOKIE = "ts_state";
+const SESSION_MS = 30 * 24 * 3600_000;
+const NEXT = /^\/t\/[A-Za-z0-9-]{1,39}$/;
+
+function cookie(req: Request, name: string): string | null {
+  for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return v.join("=");
+  }
+  return null;
+}
+
+function setCookie(name: string, value: string, maxAge: number, path = "/"): string {
+  return `${name}=${value}; Path=${path}; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+function redirect(to: string, cookies: string[] = []): Response {
+  const h = new Headers({ Location: to, "Cache-Control": "no-store" });
+  for (const c of cookies) h.append("Set-Cookie", c);
+  return new Response(null, { status: 302, headers: h });
+}
+
+async function viewer(req: Request, env: Env): Promise<{ login: string } | null> {
+  const token = cookie(req, SESSION_COOKIE);
+  if (!token || !/^[\w-]{20,100}$/.test(token)) return null;
+  const s = await env.DB.prepare("SELECT login, expires FROM sessions WHERE hash = ?").bind(await sha256(token)).first<{ login: string; expires: number }>();
+  return s && s.expires > Date.now() ? { login: s.login } : null;
+}
+
+// Members of an organization, kept for 10 minutes in the isolate.
+const memberCache = new Map<string, { ok: boolean; at: number }>();
+
+async function isMember(env: Env, org: string, login: string): Promise<boolean> {
+  const k = `${org.toLowerCase()}:${login.toLowerCase()}`;
+  const c = memberCache.get(k);
+  if (c && Date.now() - c.at < 10 * 60_000) return c.ok;
+  const ok = (await orgRole(env, org, login)) !== null;
+  memberCache.set(k, { ok, at: Date.now() });
+  return ok;
+}
+
+// /t/ORG: the team page for the members of the organization on GitHub.
+async function teamPage(req: Request, env: Env, org: string): Promise<Response> {
+  const t = LOGIN.test(org) ? await teamRow(env, org) : null;
+  if (!t) return html(notFoundPage(), 404);
+  const v = await viewer(req, env);
+  if (!v) return redirect(`/auth/github?next=${encodeURIComponent(`/t/${t.login}`)}`);
+  try {
+    if (!(await isMember(env, t.login, v.login))) {
+      return pageResponse(teamNoAccessPage(t.login, v.login, `${v.login} is not a member of ${t.login} on GitHub.`), 403);
+    }
+  } catch (e) {
+    if (e instanceof NoAccess) return pageResponse(teamNoAccessPage(t.login, v.login, e.message), 403);
+    throw e;
+  }
+  return renderTeam(env, t, v.login);
+}
+
+async function authStart(url: URL, env: Env): Promise<Response> {
+  if (!oauthConfigured(env)) return err("sign-in with GitHub is not configured", 503);
+  const next = url.searchParams.get("next") ?? "";
+  const state = randomToken(18);
+  const value = `${state}.${NEXT.test(next) ? encodeURIComponent(next) : ""}`;
+  return redirect(oauthUrl(env, `${url.origin}/auth/github/callback`, state), [setCookie(STATE_COOKIE, value, 600, "/auth")]);
+}
+
+async function authCallback(req: Request, url: URL, env: Env): Promise<Response> {
+  const saved = cookie(req, STATE_COOKIE) ?? "";
+  const [state, nextEnc] = saved.split(".");
+  const code = url.searchParams.get("code") ?? "";
+  if (!state || state !== url.searchParams.get("state") || !code) return err("the sign-in is not valid or is too old; try again", 400);
+  let user: { id: number; login: string };
+  try {
+    user = await oauthUser(env, code, `${url.origin}/auth/github/callback`);
+  } catch (e) {
+    if (e instanceof LinkError) return err(e.message, 403);
+    throw e;
+  }
+  const token = randomToken(32);
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM sessions WHERE expires < ?").bind(now),
+    env.DB.prepare("INSERT INTO sessions (hash, github_id, login, created, expires) VALUES (?, ?, ?, ?, ?)").bind(await sha256(token), user.id, user.login, now, now + SESSION_MS),
+  ]);
+  const next = decodeURIComponent(nextEnc ?? "");
+  return redirect(NEXT.test(next) ? next : "/", [setCookie(SESSION_COOKIE, token, SESSION_MS / 1000), setCookie(STATE_COOKIE, "", 0, "/auth")]);
+}
+
+async function authLogout(req: Request, url: URL, env: Env): Promise<Response> {
+  const token = cookie(req, SESSION_COOKIE);
+  if (token) await env.DB.prepare("DELETE FROM sessions WHERE hash = ?").bind(await sha256(token)).run();
+  const next = url.searchParams.get("next") ?? "";
+  return redirect(NEXT.test(next) ? next : "/", [setCookie(SESSION_COOKIE, "", 0)]);
+}
+
+// Each hour: update the team pages (current week, open PRs, one missing earlier week).
 export async function refreshScreens(env: Env, now = Date.now()): Promise<void> {
-  const rows = await env.DB.prepare("SELECT * FROM teams WHERE screen_hash IS NOT NULL").all<TeamRow>();
+  const rows = await env.DB.prepare("SELECT * FROM teams").all<TeamRow>();
   for (const t of rows.results) {
     try {
       await refreshLive(env, t, 1, now);
@@ -958,6 +1069,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (path === "/privacy") return html(privacyPage());
   const sm = /^\/t\/([^/]+)\/([^/]+)$/.exec(path);
   if (sm) return screenPage(env, decodeURIComponent(sm[1]), sm[2]);
+  const tp = /^\/t\/([^/]+)$/.exec(path);
+  if (tp) return teamPage(req, env, decodeURIComponent(tp[1]));
+  if (path === "/auth/github") return authStart(url, env);
+  if (path === "/auth/github/callback") return authCallback(req, url, env);
+  if (path === "/auth/logout") return authLogout(req, url, env);
   if (path === "/robots.txt") return new Response("User-agent: *\nAllow: /\n", { headers: { "Content-Type": "text/plain" } });
 
   const m = /^\/u\/([^/]+?)(\.json|\/card\.svg)?$/.exec(path);

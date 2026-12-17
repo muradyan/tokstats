@@ -248,11 +248,13 @@ tokstats team screen my-org                    # a secret link to the team page,
 
 For the screen without a Slack post, use `tokstats team setup my-org --no-slack`.
 
-The team page (`tokstats team screen`) shows this week so far against last
+The team page is at `https://tokstats.dev/t/my-org`. It asks for a sign-in
+with GitHub, and only members of the organization can see it. It shows this week so far against last
 week, the flow of the last 8 weeks, merged PRs by person and by repo, the PRs
 that wait for a review, and the reviews. The server updates it every hour, and the page
-refreshes itself. Anyone with the link can see the page, so use it only on the
-office screen. Run the command again for a new link (the old link stops), or
+refreshes itself. For an office screen without a sign-in, `tokstats team
+screen my-org` makes a secret link. Anyone with that link can see the page, so
+use it only on the office screen. Run the command again for a new link (the old link stops), or
 add `--off` to stop it.
 
 The post comes every Monday at 08:00 UTC (`--hour` changes it). It shows the

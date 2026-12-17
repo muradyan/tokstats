@@ -134,3 +134,13 @@ CREATE TABLE IF NOT EXISTS team_weeks (
   computed INTEGER NOT NULL,
   PRIMARY KEY (org, week)
 );
+
+-- Sign-in with GitHub for the team pages (/t/ORG). The cookie holds a random
+-- token; the table holds its sha256. The server does not keep GitHub tokens.
+CREATE TABLE IF NOT EXISTS sessions (
+  hash TEXT PRIMARY KEY,
+  github_id INTEGER NOT NULL,
+  login TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  expires INTEGER NOT NULL
+);

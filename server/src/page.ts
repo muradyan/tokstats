@@ -100,6 +100,7 @@ export function privacyPage(): string {
 <p>The tokstats.dev GitHub App can read pull requests and the members of an organization. It cannot read code or change anything. When an account or organization installs it, the server uses it for two things:</p>
 <ul><li>The PRs that users of tokstats upload: the state, the author, the merge date, the size and the layers. The server reads the file paths to find the layers, but it does not keep them.</li>
 <li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs of each login and repository) and the Slack webhook URL (encrypted). It never keeps PR titles, comments or code. The member list tells the server who is an admin.</li></ul>
+<p>The team page (<code>/t/ORG</code>) asks you to sign in with GitHub, and shows only to members of the organization. The server uses the GitHub sign-in one time to learn your login, and does not keep the GitHub token. A cookie keeps you signed in for 30 days; <a href="/auth/logout">sign out</a> deletes it.</p>
 <p>Uninstall the App on GitHub at any time. <code>tokstats team remove ORG</code> deletes the data of a team.</p>
 <h2>Contact</h2>
 <p>Open an issue on <a href="${REPO}/issues">GitHub</a>.</p>`,
@@ -249,10 +250,18 @@ function barCell(n: number, max: number, width = "30%"): string {
 // The team page for the office screen: this week so far against last week,
 // the flow week over week, merged PRs by person and by repo, and the PRs that
 // wait for a review.
-export function teamScreenPage(org: string, s: TeamSettings, now: TeamWeek | null, weeks: TeamWeek[], live: TeamLive | null): string {
+export function teamScreenPage(
+  org: string,
+  s: TeamSettings,
+  now: TeamWeek | null,
+  weeks: TeamWeek[],
+  live: TeamLive | null,
+  viewer: string | null = null,
+): string {
   const title = `${org} · PRs`;
+  const who = viewer ? ` · signed in as ${esc(viewer)} (<a href="/auth/logout">sign out</a>)` : "";
   if (!now || !live) {
-    return layout(title, `<h1>${esc(org)}</h1><p class="lead">The first data comes within one hour. This page refreshes itself.</p>`, {
+    return layout(title, `<h1>${esc(org)}</h1><p class="lead">The first data comes within one hour. This page refreshes itself.${who}</p>`, {
       refresh: 300, wide: true, noindex: true,
     });
   }
@@ -291,7 +300,7 @@ export function teamScreenPage(org: string, s: TeamSettings, now: TeamWeek | nul
   const found = reviewersWhoFound(now);
   const lastLabel = last ? `week of ${esc(shortDay(last.week))}` : "last week";
   const body = `<h1>${esc(org)} · PRs</h1>
-<p class="lead">This week so far (from Monday ${esc(dayName(now.week))}) · updated ${updated} UTC · ${fmtN(now.repos)} repos, ${fmtN(now.people)} people${now.bot_prs ? ` · and ${fmtN(now.bot_prs)} PRs from bots` : ""}</p>
+<p class="lead">This week so far (from Monday ${esc(dayName(now.week))}) · updated ${updated} UTC · ${fmtN(now.repos)} repos, ${fmtN(now.people)} people${now.bot_prs ? ` · and ${fmtN(now.bot_prs)} PRs from bots` : ""}${who}</p>
 <div class="tiles">${tiles.join("")}</div>
 <h2>Week over week</h2>
 <table><tr><th>Week</th><th class="n">Opened</th><th class="n">Merged</th><th></th><th class="n">Wait for the first review (median)</th><th class="n">Open to merge (median)</th><th class="n">Reviewed before the merge</th></tr>${trendRows}</table>
@@ -308,4 +317,10 @@ ${found.length ? `<li>Reviews that found something: ${found.map(([k, n]) => `<b>
 </div>
 <p class="lead">Lines per PR leave out generated files. "Wait for the first review" counts the PRs that got a review (AI or human) before the merge.</p>`;
   return layout(title, body, { refresh: 900, wide: true, noindex: true });
+}
+
+export function teamNoAccessPage(org: string, viewer: string, reason: string): string {
+  return layout(`${org} · PRs`, `<h1>${esc(org)}</h1>
+<p class="lead">You are signed in as <b>${esc(viewer)}</b>. ${esc(reason)}</p>
+<p><a href="/auth/logout?next=${encodeURIComponent(`/t/${org}`)}">Sign out</a> and sign in with another GitHub account.</p>`, { noindex: true });
 }

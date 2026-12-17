@@ -16,6 +16,7 @@ crons = ["17 * * * *"]
 [vars]
 GITHUB_API = "https://api.github.com"
 GITHUB_APP_SLUG = "tokstats-dev"
+GITHUB_APP_CLIENT_ID = "Iv23liw0ColJXGIV6ESS"
 
 [observability]
 enabled = true
