@@ -402,6 +402,14 @@ export function shortDay(week: string): string {
   return new Date(week + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
+// 950, 1.2K, 54K, 1.3M
+export function compact(n: number): string {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+  if (n >= 1e4) return `${Math.round(n / 1e3)}K`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+  return String(n);
+}
+
 // "(last week 259, +27%)": the change against the week before.
 export function versus(now: number | null | undefined, prev: number | null | undefined, label = "last week"): string {
   if (prev === null || prev === undefined) return "";
@@ -414,7 +422,8 @@ export interface PersonRow {
   login: string;
   weeks: number[]; // merged PRs in each week, the newest first
   total: number;
-  lines_per_pr: number | null; // over the weeks, without generated files
+  lines: number | null; // lines changed (added + deleted) over the weeks, without generated files
+  lines_per_pr: number | null;
 }
 
 // Merged PRs for each person in the newest `n` weeks of `weeks` (newest
@@ -429,7 +438,7 @@ export function people(weeks: TeamWeek[], n = 4): PersonRow[] {
       const total = counts.reduce((x, y) => x + y, 0);
       const known = ws.some((w) => w.by_author[login]?.[2] !== undefined);
       const lines = ws.reduce((x, w) => x + (w.by_author[login]?.[2] ?? 0), 0);
-      return { login, weeks: counts, total, lines_per_pr: total && known ? Math.round(lines / total) : null };
+      return { login, weeks: counts, total, lines: known ? lines : null, lines_per_pr: total && known ? Math.round(lines / total) : null };
     })
     .sort((x, y) => y.total - x.total || y.weeks[0] - x.weeks[0] || x.login.localeCompare(y.login));
 }
@@ -493,8 +502,8 @@ export function slackText(
   const ppl = people(four).slice(0, 15);
   if (ppl.length) {
     out.push(
-      `*Merged PRs by person, last ${four.length} week${four.length === 1 ? "" : "s"}* (total: ${four.map((x) => weekRange(x.week)).join(" · ")} · lines per PR):\n` +
-        ppl.map((x) => `• ${esc(x.login)}: *${x.total}*: ${x.weeks.join(" · ")}${x.lines_per_pr !== null ? ` · ${x.lines_per_pr} lines per PR` : ""}`).join("\n"),
+      `*Merged PRs by person, last ${four.length} week${four.length === 1 ? "" : "s"}* (total: ${four.map((x) => weekRange(x.week)).join(" · ")} · lines changed):\n` +
+        ppl.map((x) => `• ${esc(x.login)}: *${x.total}*: ${x.weeks.join(" · ")}${x.lines !== null ? ` · ${compact(x.lines)} lines (${x.lines_per_pr} per PR)` : ""}`).join("\n"),
     );
   }
   const repos = activeRepos(w, p).slice(0, 8);

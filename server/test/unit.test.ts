@@ -8,7 +8,7 @@ import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 import { teamScreenPage } from "../src/page";
 import type { TeamWeek } from "../src/team";
-import { BadSettings, DEFAULT_SETTINGS, GhPr, storedSettings, weekRange, addWeeks, checkSettings, prCheck, slackPayload, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
+import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, storedSettings, weekRange, addWeeks, checkSettings, prCheck, slackPayload, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
   const b = new Uint8Array(36);
@@ -308,6 +308,7 @@ describe("teams", () => {
     // a week is Monday to Sunday: the label shows the weekend too
     expect(weekRange("2026-12-07")).toBe("7–13 Dec");
     expect(weekRange("2026-11-30")).toBe("30 Nov–6 Dec");
+    expect([950, 1234, 54321, 1_250_000, 12_000_000].map(compact)).toEqual(["950", "1.2K", "54K", "1.3M", "12M"]);
   });
 
   it("checks the settings", () => {
@@ -367,7 +368,7 @@ describe("teams", () => {
     expect(text).toContain("*Wait for the first review:* median 0 min, p90 18 min (the week before: median 2 h)");
     expect(text).toContain("*Reviewed before the merge:* 83% (AI review 67%, human review 17%) · the week before 75%");
     expect(text).toContain("risky PRs (database, auth, infrastructure) with a human review: 1 of 2");
-    expect(text).toContain("*Merged PRs by person, last 2 weeks* (total: 7–13 Dec · 30 Nov–6 Dec · lines per PR):\n• ann: *7*: 5 · 2 · 50 lines per PR\n• cid: *2*: 0 · 2 · 10 lines per PR\n• bob: *1*: 1 · 0 · 50 lines per PR");
+    expect(text).toContain("*Merged PRs by person, last 2 weeks* (total: 7–13 Dec · 30 Nov–6 Dec · lines changed):\n• ann: *7*: 5 · 2 · 350 lines (50 per PR)\n• cid: *2*: 0 · 2 · 20 lines (10 per PR)\n• bob: *1*: 1 · 0 · 50 lines (50 per PR)");
     expect(text).toContain("*Most active repos* (merged PRs, 7–13 Dec · 30 Nov–6 Dec):\n• api: 5 · 3\n• web: 1 · 0\n• old: 0 · 1");
     expect(text).toContain("<https://github.com/acme/api/pull/9|api#9> 3 days, waits for cid");
     expect(text).toContain("*Thanks* for reviews that found something (changes requested or review comments): bob (1)");
@@ -412,7 +413,9 @@ describe("teams", () => {
     expect(html).toContain("7–13<br>Dec");
     // ann: 4 the week before, 2 this week -> total 6, in a heat table
     expect(html).toMatch(/<td class="name">ann<\/td><td class="n hc"[^>]*>4<\/td><td class="n hc cur"[^>]*>2<\/td><td class="n tot">6<\/td>/);
-    expect(html).toContain("ann: 6 merged PRs in 2 weeks");
+    // ann: 2 PRs of 50 lines this week (100) and 400 lines the week before -> 500
+    expect(html).toContain("ann: 6 merged PRs and 500 lines changed in 2 weeks");
+    expect(html).toMatch(/<td class="n tot">6<\/td><td class="n hl">500<\/td>/);
     expect(html).toContain('<td class="name">&lt;eve&gt;</td>');
     expect(html).toContain("<b>2</b> <span class=\"m\">days</span>");
     expect(html).toContain("waits for &lt;cid&gt;");

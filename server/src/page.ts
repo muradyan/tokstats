@@ -3,7 +3,7 @@
 import { esc, fmtN, renderCard, shortTokens } from "./card";
 import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
-import { TeamSettings, TeamWeek, Waiting, activeRepos, dur, people, weekRange } from "./team";
+import { TeamSettings, TeamWeek, Waiting, activeRepos, compact, dur, people, weekRange } from "./team";
 
 const REPO = "https://github.com/muradyan/tokstats";
 
@@ -372,11 +372,11 @@ export function teamScreenPage(
       const cells = [...x.weeks].reverse()
         .map((n, i) => `<td class="n hc${i === order.length - 1 ? " cur" : ""}" style="background:color-mix(in srgb,var(--accent) ${heat(n)}%,transparent)">${n ? fmtN(n) : "·"}</td>`)
         .join("");
-      const tip = `${x.login}: ${x.total} merged PRs in ${four.length} weeks, ${x.lines_per_pr ?? "?"} lines per PR`;
-      return `<tr title="${esc(tip)}"><td class="name">${esc(x.login)}</td>${cells}<td class="n tot">${fmtN(x.total)}</td></tr>`;
+      const tip = `${x.login}: ${x.total} merged PRs and ${x.lines === null ? "?" : fmtN(x.lines)} lines changed in ${four.length} weeks, ${x.lines_per_pr ?? "?"} lines per PR`;
+      return `<tr title="${esc(tip)}"><td class="name">${esc(x.login)}</td>${cells}<td class="n tot">${fmtN(x.total)}</td><td class="n hl">${x.lines === null ? "–" : compact(x.lines)}</td></tr>`;
     })
     .join("");
-  const heatHead = `<tr><th>Person</th>${order.map((w) => `<th class="n wk">${label(w)}</th>`).join("")}<th class="n">Total</th></tr>`;
+  const heatHead = `<tr><th>Person</th>${order.map((w) => `<th class="n wk">${label(w)}</th>`).join("")}<th class="n">Total</th><th class="n">Lines</th></tr>`;
   const repos = activeRepos(now, last).slice(0, 12);
   const maxR = Math.max(1, ...repos.map((x) => Math.max(x.now, x.prev)));
   const repoRows = repos
@@ -402,7 +402,7 @@ export function teamScreenPage(
 <div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
 <div class="cols-chart" style="height:16vh">${waitCols}</div>${axis}</div>
 <p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
-<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table><p class="note">PRs count for their author. Lines: added + deleted, without generated files.</p>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Waiting for a review</h2>${waitRows ? `<div class="legend"><span>open PRs from the last 30 days with no review, oldest first</span></div><div class="hrows">${waitRows}</div>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note" style="margin-top:1vh">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
 </div>`;
