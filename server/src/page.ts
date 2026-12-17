@@ -55,6 +55,32 @@ body.screen th,body.screen td{padding:.75vh .3vw;white-space:nowrap}
 body.screen table{table-layout:auto;width:100%}body.screen td.name{overflow:hidden;text-overflow:ellipsis;max-width:11vw}
 body.screen ul.plain li{padding:.75vh 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body.screen .note{color:var(--muted);font-size:.8em;margin:0}
+body.screen{--gray:#afb8c1}
+@media (prefers-color-scheme:dark){body.screen{--gray:#484f58}}
+body.screen .legend{display:flex;gap:1vw;font-size:.8em;color:var(--muted);margin:0 0 .6vh;flex-wrap:wrap}
+body.screen .key{display:inline-block;width:.8em;height:.8em;border-radius:2px;margin-right:.35em;vertical-align:-.05em}
+body.screen .key.s1{background:var(--gray)}body.screen .key.s2{background:var(--accent)}
+body.screen .cols-chart{display:flex;align-items:stretch;gap:.5vw;border-bottom:1px solid var(--line);padding-top:1.6em}
+body.screen .cc{flex:1;display:flex;align-items:flex-end;justify-content:center;gap:2px;min-width:0}
+body.screen .cb{width:min(24px,42%);border-radius:4px 4px 0 0;position:relative;min-height:2px}
+body.screen .cb.s1{background:var(--gray)}body.screen .cb.s2{background:var(--accent)}
+body.screen .cb.now{opacity:.55}
+body.screen .cv{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font-size:.78em;color:var(--fg);white-space:nowrap;padding-bottom:3px;font-variant-numeric:tabular-nums}
+body.screen .cx{display:flex;gap:.5vw;margin-top:.5vh}
+body.screen .cx div{flex:1;text-align:center;font-size:.7em;color:var(--muted);line-height:1.2;min-width:0}
+body.screen .hrows{display:flex;flex-direction:column;gap:1vh}
+body.screen .hrow{display:grid;grid-template-columns:minmax(0,11.5em) 1fr auto;align-items:center;gap:.6vw}
+body.screen .hrow.l4{grid-template-columns:minmax(0,11.5em) 1fr auto 3.2em}
+body.screen .hrow.w{grid-template-columns:minmax(0,15em) minmax(3em,1fr) auto}
+body.screen .hname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.screen .htrack{display:flex;flex-direction:column;gap:2px}
+body.screen .hb{height:.85em;border-radius:0 4px 4px 0;min-width:2px}
+body.screen .hb.s1{background:var(--gray);height:.35em}body.screen .hb.s2{background:var(--accent)}
+body.screen .hval{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+body.screen .hval .m,body.screen .hl{color:var(--muted)}
+body.screen .hl{font-size:.8em;text-align:right;font-variant-numeric:tabular-nums}
+body.screen section h2+.legend{margin-top:-.3vh}
+body.screen .stack{display:flex;flex-direction:column;gap:1.4vh}
 @media (max-width:900px){body.screen{height:auto;overflow:auto}body.screen main{height:auto}body.screen .tiles{grid-template-columns:repeat(2,1fr)}body.screen .grid{grid-template-columns:1fr}}
 `;
 
@@ -299,35 +325,68 @@ export function teamScreenPage(
     tile("Wait for the first review", dur(now.wait_median ?? null), `median${last ? ` · last week ${dur(last.wait_median ?? null)}` : ""}`),
     tile("Waiting for a review now", fmtN(total), live.waiting[0] ? `the oldest: ${live.waiting[0].days} days` : "open for more than 1 day"),
   ];
-  const trend = [now, ...full].slice(0, 9);
-  const trendRows = trend
-    .map((w) => `<tr><td>${w.week === now.week ? "this week" : esc(weekRange(w.week))}</td>` +
-      `<td class="n">${w.opened == null ? "–" : fmtN(w.opened)}</td><td class="n"><b>${fmtN(w.merged)}</b></td>` +
-      `<td class="n">${dur(w.wait_median ?? null)}</td><td class="n">${dur(w.hours_median)}</td></tr>`)
+  const trend = [now, ...full].slice(0, 9).reverse(); // oldest first, this week last
+  const pctOf = (n: number, max: number) => (max ? Math.max(0.5, (100 * n) / max) : 0);
+  // "7–13 Dec" -> "7–13<br>Dec"; "30 Nov–6 Dec" -> "30 Nov–<br>6 Dec"
+  const label = (w: TeamWeek) => {
+    if (w.week === now.week) return "this<br>week";
+    const r = esc(weekRange(w.week));
+    return r.includes(" ") && r.indexOf("–") > r.indexOf(" ") ? r.replace("–", "–<br>") : r.replace(" ", "<br>");
+  };
+  const maxCount = Math.max(1, ...trend.map((w) => Math.max(w.merged, w.opened ?? 0)));
+  const flowCols = trend
+    .map((w) => {
+      const cur = w.week === now.week ? " now" : "";
+      const tip = `${w.week === now.week ? "This week so far" : weekRange(w.week)}: ${w.opened ?? "?"} opened, ${w.merged} merged`;
+      return `<div class="cc" title="${esc(tip)}"><div class="cb s1${cur}" style="height:${pctOf(w.opened ?? 0, maxCount)}%"></div>` +
+        `<div class="cb s2${cur}" style="height:${pctOf(w.merged, maxCount)}%"><span class="cv">${fmtN(w.merged)}</span></div></div>`;
+    })
     .join("");
+  const maxWait = Math.max(0.1, ...trend.map((w) => w.wait_median ?? 0));
+  const waitCols = trend
+    .map((w) => {
+      const v = w.wait_median ?? null;
+      const cur = w.week === now.week ? " now" : "";
+      return `<div class="cc" title="${esc(`${w.week === now.week ? "This week so far" : weekRange(w.week)}: median ${dur(v)}, p90 ${dur(w.wait_p90 ?? null)}`)}">` +
+        `<div class="cb s2${cur}" style="height:${v === null ? 0 : pctOf(v, maxWait)}%"><span class="cv">${v === null ? "" : dur(v)}</span></div></div>`;
+    })
+    .join("");
+  const axis = `<div class="cx">${trend.map((w) => `<div>${label(w)}</div>`).join("")}</div>`;
   const ppl = people(now, last).slice(0, 12);
+  const maxP = Math.max(1, ...ppl.map((x) => Math.max(x.now, x.prev)));
   const pplRows = ppl
-    .map((x) => `<tr><td class="name">${esc(x.login)}</td><td class="n"><b>${fmtN(x.now)}</b></td><td class="n">${fmtN(x.prev)}</td><td class="n">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</td></tr>`)
+    .map((x) => `<div class="hrow l4" title="${esc(`${x.login}: ${x.now} this week, ${x.prev} last week, ${x.lines_per_pr ?? "?"} lines per PR`)}">` +
+      `<div class="hname">${esc(x.login)}</div><div class="htrack"><div class="hb s2" style="width:${pctOf(x.now, maxP)}%"></div><div class="hb s1" style="width:${pctOf(x.prev, maxP)}%"></div></div>` +
+      `<div class="hval"><b>${fmtN(x.now)}</b> <span class="m">· ${fmtN(x.prev)}</span></div><div class="hl">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</div></div>`)
     .join("");
   const repos = activeRepos(now, last).slice(0, 12);
-  const maxR = Math.max(1, ...repos.map((x) => x.now + x.prev));
+  const maxR = Math.max(1, ...repos.map((x) => Math.max(x.now, x.prev)));
   const repoRows = repos
-    .map((x) => `<tr><td class="name">${esc(x.repo)}</td><td class="n"><b>${fmtN(x.now)}</b></td><td class="n">${fmtN(x.prev)}</td>${barCell(x.now + x.prev, maxR, "30%")}</tr>`)
+    .map((x) => `<div class="hrow" title="${esc(`${x.repo}: ${x.now} merged this week, ${x.prev} last week`)}">` +
+      `<div class="hname">${esc(x.repo)}</div><div class="htrack"><div class="hb s2" style="width:${pctOf(x.now, maxR)}%"></div><div class="hb s1" style="width:${pctOf(x.prev, maxR)}%"></div></div>` +
+      `<div class="hval"><b>${fmtN(x.now)}</b> <span class="m">· ${fmtN(x.prev)}</span></div></div>`)
     .join("");
-  const waiting = live.waiting
-    .slice(0, 10)
-    .map((x) => `<li><a href="${esc(x.url)}">${esc(x.repo)}#${x.number}</a> · <b>${x.days} day${x.days === 1 ? "" : "s"}</b>${x.waits_for.length ? ` · ${esc(x.waits_for.join(", "))}` : ""}</li>`)
+  const wl = live.waiting.slice(0, 10);
+  const maxD = Math.max(1, ...wl.map((x) => x.days));
+  const waitRows = wl
+    .map((x) => `<div class="hrow w" title="${esc(`${x.repo}#${x.number}: open for ${x.days} days, no review yet${x.waits_for.length ? `; waits for ${x.waits_for.join(", ")}` : ""}`)}">` +
+      `<div class="hname"><a href="${esc(x.url)}">${esc(x.repo)}#${x.number}</a></div><div class="htrack"><div class="hb s2" style="width:${pctOf(x.days, maxD)}%"></div></div>` +
+      `<div class="hval"><b>${x.days}</b> <span class="m">days</span></div></div>`)
     .join("");
   const lastLabel = last ? esc(weekRange(last.week)) : "last week";
+  const legend2 = `<div class="legend"><span><span class="key s2"></span>this week</span><span><span class="key s1"></span>${lastLabel}</span>`;
   const body = `<div class="head"><h1>${esc(org)} · PRs</h1>
 <p class="lead">This week: ${esc(weekRange(now.week))} (Monday to Sunday, UTC) · updated ${updated} UTC · ${fmtN(now.repos)} repos, ${fmtN(now.people)} people${who}</p></div>
 <div class="tiles">${tiles.join("")}</div>
 <div class="grid">
-<section><h2>Week over week</h2><table><tr><th>Week</th><th class="n">Opened</th><th class="n">Merged</th><th class="n">1st review</th><th class="n">To merge</th></tr>${trendRows}</table>
-<p class="note">Weeks run Monday to Sunday (UTC), weekends included. Medians. 1st review: from open to the first AI or human review. To merge: from open to merge.</p></section>
-<section><h2>Merged PRs by person</h2>${pplRows ? `<table><tr><th>Person</th><th class="n">This wk</th><th class="n">${lastLabel}</th><th class="n">Lines/PR</th></tr>${pplRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</section>
-<section><h2>Most active repos</h2>${repoRows ? `<table><tr><th>Repo</th><th class="n">This wk</th><th class="n">${lastLabel}</th><th></th></tr>${repoRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</section>
-<section><h2>Waiting for a review</h2>${waiting ? `<ul class="plain">${waiting}</ul>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
+<section class="stack"><div><h2>PRs per week</h2><div class="legend"><span><span class="key s1"></span>opened</span><span><span class="key s2"></span>merged</span><span>(this week: so far)</span></div>
+<div class="cols-chart" style="height:24vh">${flowCols}</div>${axis}</div>
+<div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
+<div class="cols-chart" style="height:16vh">${waitCols}</div>${axis}</div>
+<p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
+<section><h2>Merged PRs by person</h2>${pplRows ? `${legend2}<span style="margin-left:auto">lines per PR →</span></div><div class="hrows">${pplRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Waiting for a review</h2>${waitRows ? `<div class="legend"><span>open PRs from the last 30 days with no review, oldest first</span></div><div class="hrows">${waitRows}</div>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note" style="margin-top:1vh">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
 </div>`;
   return layout(title, body, { refresh: 900, wide: true, noindex: true, screen: true });
 }

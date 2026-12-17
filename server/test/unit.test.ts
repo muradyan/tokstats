@@ -406,13 +406,17 @@ describe("teams", () => {
     expect(html).toContain("median · last week 5 h");
     expect(html).toContain(">3</div><div class=\"sub\">the oldest: 2 days");
     expect(html).toContain("This week: 14–20 Dec (Monday to Sunday, UTC)");
-    expect(html).toContain("<td>this week</td><td class=\"n\">7</td><td class=\"n\"><b>3</b></td>");
-    expect(html).toContain("<td>7–13 Dec</td><td class=\"n\">12</td><td class=\"n\"><b>10</b></td>");
-    expect(html).toContain("<td class=\"name\">ann</td><td class=\"n\"><b>2</b></td><td class=\"n\">4</td>");
-    expect(html).toContain("<td class=\"name\">&lt;eve&gt;</td>");
+    // charts: columns by week (this week last), bars for people, repos and waiting PRs
+    expect(html).toContain('title="7–13 Dec: 12 opened, 10 merged"');
+    expect(html).toContain('title="This week so far: 7 opened, 3 merged"');
+    expect(html).toContain("7–13<br>Dec");
+    expect(html).toContain('<div class="hname">ann</div>');
+    expect(html).toContain("<b>2</b> <span class=\"m\">· 4</span>");
+    expect(html).toContain('<div class="hname">&lt;eve&gt;</div>');
+    expect(html).toContain("<b>2</b> <span class=\"m\">days</span>");
+    expect(html).toContain("waits for &lt;cid&gt;");
     expect(html).not.toContain("Reviews this week");
     expect(html).toContain('<body class="screen">');
-    expect(html).toContain("<b>2 days</b> · &lt;cid&gt;");
     expect(html).toContain("4 open PRs are older than 30 days");
     expect(html).toContain('http-equiv="refresh" content="900"');
     expect(teamScreenPage("acme", s, null, [], null)).toContain("The first data comes within one hour");
