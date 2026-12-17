@@ -3,7 +3,7 @@
 import { esc, fmtN, renderCard, shortTokens } from "./card";
 import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
-import { TeamSettings, TeamWeek, Waiting, activeRepos, dayName, dur, pct as pctN, people, reviewersWhoFound, shortDay } from "./team";
+import { TeamSettings, TeamWeek, Waiting, activeRepos, dur, people, weekRange } from "./team";
 
 const REPO = "https://github.com/muradyan/tokstats";
 
@@ -38,9 +38,31 @@ main.wide{max-width:1280px}
 .tile .what{font-weight:600}.tile .sub{color:var(--muted);font-size:14px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:28px}
 ul.plain{list-style:none;padding:0;margin:0}ul.plain li{padding:5px 0;border-bottom:1px solid var(--line)}
+body.screen{height:100vh;overflow:hidden;font-size:clamp(12px,.9vw,22px)}
+body.screen main{max-width:none;height:100vh;padding:1.6vh 1.8vw;display:flex;flex-direction:column;gap:1.6vh}
+body.screen .head{display:flex;align-items:baseline;gap:1.2vw;flex-wrap:wrap}
+body.screen h1{font-size:clamp(18px,1.7vw,38px);margin:0}
+body.screen p.lead{margin:0;font-size:.9em}
+body.screen .tiles{margin:0;gap:1.2vw;grid-template-columns:repeat(4,1fr)}
+body.screen .tile{padding:1.1vh 1vw}
+body.screen .tile .big{font-size:clamp(24px,2.8vw,64px)}
+body.screen .tile .sub{font-size:.9em}
+body.screen .grid{flex:1;min-height:0;display:grid;grid-template-columns:1.35fr 1.15fr 1.1fr .9fr;gap:1.5vw}
+body.screen .grid>section{min-height:0;overflow:hidden}
+body.screen h2{font-size:1.15em;margin:0 0 .8vh}
+body.screen table{font-size:1em}
+body.screen th,body.screen td{padding:.75vh .3vw;white-space:nowrap}
+body.screen table{table-layout:auto;width:100%}body.screen td.name{overflow:hidden;text-overflow:ellipsis;max-width:11vw}
+body.screen ul.plain li{padding:.75vh 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.screen .note{color:var(--muted);font-size:.8em;margin:0}
+@media (max-width:900px){body.screen{height:auto;overflow:auto}body.screen main{height:auto}body.screen .tiles{grid-template-columns:repeat(2,1fr)}body.screen .grid{grid-template-columns:1fr}}
 `;
 
-function layout(title: string, body: string, opts: { description?: string; image?: string; refresh?: number; wide?: boolean; noindex?: boolean } = {}): string {
+function layout(
+  title: string,
+  body: string,
+  opts: { description?: string; image?: string; refresh?: number; wide?: boolean; noindex?: boolean; screen?: boolean } = {},
+): string {
   const meta = [
     `<meta name="description" content="${esc(opts.description ?? "Your AI coding record: merged PRs verified on GitHub, and your Claude Code usage from all hosts and accounts.")}">`,
     `<meta property="og:title" content="${esc(title)}">`,
@@ -52,8 +74,8 @@ function layout(title: string, body: string, opts: { description?: string; image
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>${meta.join("")}
 <style>${CSS}</style></head>
-<body><main${opts.wide ? ` class="wide"` : ""}>${body}
-<footer><a href="/">tokstats.dev</a> · <a href="${REPO}">source on GitHub</a> · <a href="/privacy">privacy</a></footer>
+<body${opts.screen ? ` class="screen"` : ""}><main${opts.wide ? ` class="wide"` : ""}>${body}
+${opts.screen ? "" : `<footer><a href="/">tokstats.dev</a> · <a href="${REPO}">source on GitHub</a> · <a href="/privacy">privacy</a></footer>`}
 </main></body></html>`;
 }
 
@@ -278,45 +300,36 @@ export function teamScreenPage(
     tile("Waiting for a review now", fmtN(total), live.waiting[0] ? `the oldest: ${live.waiting[0].days} days` : "open for more than 1 day"),
   ];
   const trend = [now, ...full].slice(0, 9);
-  const maxMerged = Math.max(1, ...trend.map((w) => w.merged));
   const trendRows = trend
-    .map((w) => `<tr><td>${w.week === now.week ? "this week (so far)" : esc(dayName(w.week))}</td>` +
-      `<td class="n">${w.opened == null ? "–" : fmtN(w.opened)}</td><td class="n">${fmtN(w.merged)}</td>${barCell(w.merged, maxMerged, "22%")}` +
-      `<td class="n">${dur(w.wait_median ?? null)}</td><td class="n">${dur(w.hours_median)}</td><td class="n">${pctN(w.checked, w.merged)}%</td></tr>`)
+    .map((w) => `<tr><td>${w.week === now.week ? "this week" : esc(weekRange(w.week))}</td>` +
+      `<td class="n">${w.opened == null ? "–" : fmtN(w.opened)}</td><td class="n"><b>${fmtN(w.merged)}</b></td>` +
+      `<td class="n">${dur(w.wait_median ?? null)}</td><td class="n">${dur(w.hours_median)}</td></tr>`)
     .join("");
-  const ppl = people(now, last);
-  const maxP = Math.max(1, ...ppl.map((x) => x.now + x.prev));
+  const ppl = people(now, last).slice(0, 12);
   const pplRows = ppl
-    .map((x) => `<tr><td>${esc(x.login)}</td><td class="n">${fmtN(x.now)}</td><td class="n">${fmtN(x.prev)}</td>${barCell(x.now + x.prev, maxP)}<td class="n">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</td></tr>`)
+    .map((x) => `<tr><td class="name">${esc(x.login)}</td><td class="n"><b>${fmtN(x.now)}</b></td><td class="n">${fmtN(x.prev)}</td><td class="n">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</td></tr>`)
     .join("");
   const repos = activeRepos(now, last).slice(0, 12);
   const maxR = Math.max(1, ...repos.map((x) => x.now + x.prev));
   const repoRows = repos
-    .map((x) => `<tr><td>${esc(x.repo)}</td><td class="n">${fmtN(x.now)}</td><td class="n">${fmtN(x.prev)}</td>${barCell(x.now + x.prev, maxR)}</tr>`)
+    .map((x) => `<tr><td class="name">${esc(x.repo)}</td><td class="n"><b>${fmtN(x.now)}</b></td><td class="n">${fmtN(x.prev)}</td>${barCell(x.now + x.prev, maxR, "30%")}</tr>`)
     .join("");
   const waiting = live.waiting
-    .map((x) => `<li><a href="${esc(x.url)}">${esc(x.repo)}#${x.number}</a> · ${x.days} day${x.days === 1 ? "" : "s"}${x.waits_for.length ? ` · waits for ${esc(x.waits_for.join(", "))}` : ""}</li>`)
+    .slice(0, 10)
+    .map((x) => `<li><a href="${esc(x.url)}">${esc(x.repo)}#${x.number}</a> · <b>${x.days} day${x.days === 1 ? "" : "s"}</b>${x.waits_for.length ? ` · ${esc(x.waits_for.join(", "))}` : ""}</li>`)
     .join("");
-  const found = reviewersWhoFound(now);
-  const lastLabel = last ? `week of ${esc(shortDay(last.week))}` : "last week";
-  const body = `<h1>${esc(org)} · PRs</h1>
-<p class="lead">This week so far (from Monday ${esc(dayName(now.week))}) · updated ${updated} UTC · ${fmtN(now.repos)} repos, ${fmtN(now.people)} people${now.bot_prs ? ` · and ${fmtN(now.bot_prs)} PRs from bots` : ""}${who}</p>
+  const lastLabel = last ? esc(weekRange(last.week)) : "last week";
+  const body = `<div class="head"><h1>${esc(org)} · PRs</h1>
+<p class="lead">This week: ${esc(weekRange(now.week))} (Monday to Sunday, UTC) · updated ${updated} UTC · ${fmtN(now.repos)} repos, ${fmtN(now.people)} people${who}</p></div>
 <div class="tiles">${tiles.join("")}</div>
-<h2>Week over week</h2>
-<table><tr><th>Week</th><th class="n">Opened</th><th class="n">Merged</th><th></th><th class="n">Wait for the first review (median)</th><th class="n">Open to merge (median)</th><th class="n">Reviewed before the merge</th></tr>${trendRows}</table>
-<div class="cols">
-<div><h2>Merged PRs by person</h2>${pplRows ? `<table><tr><th>Person</th><th class="n">This week</th><th class="n">${lastLabel}</th><th></th><th class="n">Lines per PR</th></tr>${pplRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</div>
-<div><h2>Most active repos</h2>${repoRows ? `<table><tr><th>Repo</th><th class="n">This week</th><th class="n">${lastLabel}</th><th></th></tr>${repoRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</div>
-<div><h2>Waiting for a review</h2>${waiting ? `<ul class="plain">${waiting}</ul>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="lead">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</div>
-<div><h2>Reviews this week</h2><ul class="plain">
-<li>Reviewed before the merge: <b>${pctN(now.checked, now.merged)}%</b> (AI review ${pctN(now.ai, now.merged)}%, human review ${pctN(now.human, now.merged)}%)</li>
-<li>Merged in less than 10 minutes with no review: <b>${fmtN(now.fast_unchecked)}</b></li>
-${now.risky ? `<li>Risky PRs (${esc(s.risky.join(", "))}) with a human review: <b>${fmtN(now.risky_human)} of ${fmtN(now.risky)}</b></li>` : ""}
-${found.length ? `<li>Reviews that found something: ${found.map(([k, n]) => `<b>${esc(k)}</b> (${fmtN(n)})`).join(", ")}</li>` : ""}
-</ul></div>
-</div>
-<p class="lead">Lines per PR leave out generated files. "Wait for the first review" counts the PRs that got a review (AI or human) before the merge.</p>`;
-  return layout(title, body, { refresh: 900, wide: true, noindex: true });
+<div class="grid">
+<section><h2>Week over week</h2><table><tr><th>Week</th><th class="n">Opened</th><th class="n">Merged</th><th class="n">1st review</th><th class="n">To merge</th></tr>${trendRows}</table>
+<p class="note">Weeks run Monday to Sunday (UTC), weekends included. Medians. 1st review: from open to the first AI or human review. To merge: from open to merge.</p></section>
+<section><h2>Merged PRs by person</h2>${pplRows ? `<table><tr><th>Person</th><th class="n">This wk</th><th class="n">${lastLabel}</th><th class="n">Lines/PR</th></tr>${pplRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Most active repos</h2>${repoRows ? `<table><tr><th>Repo</th><th class="n">This wk</th><th class="n">${lastLabel}</th><th></th></tr>${repoRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Waiting for a review</h2>${waiting ? `<ul class="plain">${waiting}</ul>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
+</div>`;
+  return layout(title, body, { refresh: 900, wide: true, noindex: true, screen: true });
 }
 
 export function teamNoAccessPage(org: string, viewer: string, reason: string): string {

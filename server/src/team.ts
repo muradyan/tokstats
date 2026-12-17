@@ -390,6 +390,14 @@ export function dayName(week: string): string {
   return new Date(week + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
+// "7–13 Dec" or "30 Nov–6 Dec": the full week, Monday to Sunday (UTC).
+export function weekRange(week: string): string {
+  const a = new Date(week + "T00:00:00Z");
+  const b = new Date(a.getTime() + 6 * DAY);
+  const m = (d: Date) => d.toLocaleDateString("en-GB", { month: "short", timeZone: "UTC" });
+  return m(a) === m(b) ? `${a.getUTCDate()}–${b.getUTCDate()} ${m(b)}` : `${a.getUTCDate()} ${m(a)}–${b.getUTCDate()} ${m(b)}`;
+}
+
 export function shortDay(week: string): string {
   return new Date(week + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 }
@@ -461,7 +469,7 @@ export function slackText(
   const out: string[] = [];
   const opened = w.opened ?? null;
   out.push(
-    `*${esc(org)} · the week of ${dayName(w.week)}*\n` +
+    `*${esc(org)} · ${weekRange(w.week)} ${w.week.slice(0, 4)}* (Monday to Sunday, UTC)\n` +
       `*Merged:* ${w.merged} PRs${versus(w.merged, p?.merged, "the week before")}` +
       (opened !== null ? ` · *opened:* ${opened}${versus(opened, p?.opened, "the week before")}` : "") +
       ` · ${w.repos} repos, ${w.people} people` +
@@ -482,13 +490,13 @@ export function slackText(
   const ppl = people(w, p).slice(0, 15);
   if (ppl.length) {
     out.push(
-      `*Merged PRs by person* (${shortDay(w.week)} week · ${p ? shortDay(p.week) + " week" : "the week before"} · lines per PR):\n` +
+      `*Merged PRs by person* (${weekRange(w.week)} · ${p ? weekRange(p.week) : "the week before"} · lines per PR):\n` +
         ppl.map((x) => `• ${esc(x.login)}: ${x.now} · ${x.prev}${x.lines_per_pr !== null ? ` · ${x.lines_per_pr}` : ""}`).join("\n"),
     );
   }
   const repos = activeRepos(w, p).slice(0, 8);
   if (repos.length) {
-    out.push(`*Most active repos* (merged PRs, ${shortDay(w.week)} week · the week before):\n` + repos.map((r) => `• ${esc(r.repo)}: ${r.now} · ${r.prev}`).join("\n"));
+    out.push(`*Most active repos* (merged PRs, ${weekRange(w.week)} · ${p ? weekRange(p.week) : "the week before"}):\n` + repos.map((r) => `• ${esc(r.repo)}: ${r.now} · ${r.prev}`).join("\n"));
   }
   const stale = waiting.stale ? `${waiting.stale} open PRs are older than ${STALE_DAYS} days. Close the ones that nobody needs.` : "";
   if (waiting.list.length) {

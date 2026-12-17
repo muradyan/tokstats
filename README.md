@@ -250,15 +250,16 @@ For the screen without a Slack post, use `tokstats team setup my-org --no-slack`
 
 The team page is at `https://tokstats.dev/t/my-org`. It asks for a sign-in
 with GitHub, and only members of the organization can see it. It shows this week so far against last
-week, the flow of the last 8 weeks, merged PRs by person and by repo, the PRs
-that wait for a review, and the reviews. The server updates it every hour, and the page
+week, the flow of the last 8 weeks, merged PRs by person and by repo, and the
+PRs that wait for a review, on one screen with no scroll. The server updates it every hour, and the page
 refreshes itself. For an office screen without a sign-in, `tokstats team
 screen my-org` makes a secret link. Anyone with that link can see the page, so
 use it only on the office screen. Run the command again for a new link (the old link stops), or
 add `--off` to stop it.
 
-The post comes every Monday at 08:00 UTC (`--hour` changes it). It shows the
-flow week over week:
+The post comes every Monday at 08:00 UTC (`--hour` changes it). A week runs
+from Monday to Sunday (UTC), so weekends count. The post shows the flow week
+over week:
 
 - **Merged and opened PRs**, against the week before.
 - **The wait for the first review** (median and p90): the time from PR open to
@@ -269,10 +270,10 @@ flow week over week:
 - **The most active repos** (merged PRs in the two weeks).
 - **Waiting for a review:** open PRs from the last 30 days that have no review
   yet, oldest first, and the count of older open PRs.
-- **Reviews:** the % of merged PRs with a review before the merge (AI or
-  human), merges in less than 10 minutes with no review, risky PRs (database,
-  auth, infrastructure; `--risky` changes them) with a human review, and thanks
-  for reviews that found something.
+- **Reviews (the post only):** the % of merged PRs with a review before the
+  merge (AI or human), merges in less than 10 minutes with no review, risky
+  PRs (database, auth, infrastructure; `--risky` changes them) with a human
+  review, and thanks for reviews that found something.
 
 An AI review is a review or comment by a bot in `--ai-bot` (default: `claude`,
 `coderabbitai`, Copilot), or a comment whose first line matches `--ai-marker`
