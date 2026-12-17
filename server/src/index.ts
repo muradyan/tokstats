@@ -767,7 +767,8 @@ async function teamPost(env: Env, t: TeamRow, week: string, backfill: number): P
     if (x) before.push(x);
     else break;
   }
-  const waiting = waitingList(await openPrs(gql, t.login), s, Date.now());
+  const o = await openPrs(gql, t.login);
+  const waiting = waitingList(o.prs, s, Date.now(), 5, o.stale);
   return { week: w, parts: slackText(t.login, w, before, waiting, s) };
 }
 
@@ -808,7 +809,8 @@ async function refreshLive(env: Env, t: TeamRow, backfill: number, now = Date.no
       .run();
   const week = weekOf(now);
   await store(summarizeWeek(week, await mergedPrs(gql, t.login, week), s));
-  const open = waitingList(await openPrs(gql, t.login), s, now, 10);
+  const o = await openPrs(gql, t.login, now);
+  const open = waitingList(o.prs, s, now, 10, o.stale);
   const live: TeamLive = { computed: now, waiting: open.list, stale: open.stale };
   await env.DB.prepare("UPDATE teams SET live = ? WHERE org = ?").bind(JSON.stringify(live), t.org).run();
   for (let i = 1; i <= 8 && backfill > 0; i++) {

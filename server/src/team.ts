@@ -113,8 +113,8 @@ export const MERGED_QUERY = `query($q: String!, $after: String) { search(type: I
   issueCount pageInfo { hasNextPage endCursor }
   nodes { ... on PullRequest { ${PR_FIELDS} files(first: 100) { nodes { path additions deletions } } } } } }`;
 
-export const OPEN_QUERY = `query($q: String!) { search(type: ISSUE, query: $q, first: 50) {
-  nodes { ... on PullRequest { ${PR_FIELDS} reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } ... on Team { name } ... on Bot { login } } } } } } } }`;
+export const OPEN_QUERY = `query($q: String!, $after: String) { search(type: ISSUE, query: $q, first: 50, after: $after) {
+  issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { ${PR_FIELDS} reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } ... on Team { name } ... on Bot { login } } } } } } } }`;
 
 type Gql = (query: string, variables: Record<string, unknown>) => Promise<any>;
 
@@ -147,9 +147,22 @@ export async function mergedPrs(gql: Gql, org: string, week: string): Promise<Gh
   return out;
 }
 
-export async function openPrs(gql: Gql, org: string): Promise<GhPr[]> {
-  const d = await gql(OPEN_QUERY, { q: `org:${org} is:pr is:open draft:false sort:created-asc` });
-  return (d.search.nodes as GhPr[]).filter((p) => p && p.number);
+export const COUNT_QUERY = `query($q: String!) { search(type: ISSUE, query: $q, first: 1) { issueCount } }`;
+
+// The open PRs (not drafts) of the last STALE_DAYS days, oldest first (at most
+// 200), and the number of older open PRs.
+export async function openPrs(gql: Gql, org: string, now = Date.now()): Promise<{ prs: GhPr[]; stale: number }> {
+  const since = new Date(now - STALE_DAYS * DAY).toISOString().slice(0, 10);
+  const prs: GhPr[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < 4; page++) {
+    const d = await gql(OPEN_QUERY, { q: `org:${org} is:pr is:open draft:false created:>=${since} sort:created-asc`, after });
+    prs.push(...(d.search.nodes as GhPr[]).filter((p) => p && p.number));
+    if (!d.search.pageInfo?.hasNextPage) break;
+    after = d.search.pageInfo.endCursor;
+  }
+  const c = await gql(COUNT_QUERY, { q: `org:${org} is:pr is:open draft:false created:<${since}` });
+  return { prs, stale: c.search.issueCount ?? 0 };
 }
 
 // ---------------------------------------------------------------- one PR
@@ -296,7 +309,7 @@ export interface Waiting {
 // counted (`stale`): they are usually abandoned, and they would fill the list.
 export const STALE_DAYS = 30;
 
-export function waitingList(prs: GhPr[], s: TeamSettings, now: number, max = 5): { list: Waiting[]; stale: number } {
+export function waitingList(prs: GhPr[], s: TeamSettings, now: number, max = 5, staleCount?: number): { list: Waiting[]; stale: number } {
   const open = prs.filter((p) => !isBot(p.author));
   const age = (p: GhPr) => now - Date.parse(p.createdAt);
   const list = open
@@ -316,7 +329,7 @@ export function waitingList(prs: GhPr[], s: TeamSettings, now: number, max = 5):
         .map((r) => r.requestedReviewer?.login ?? r.requestedReviewer?.name)
         .filter((x): x is string => !!x),
     }));
-  return { list, stale: open.filter((p) => age(p) > STALE_DAYS * DAY).length };
+  return { list, stale: staleCount ?? open.filter((p) => age(p) > STALE_DAYS * DAY).length };
 }
 
 // ---------------------------------------------------------------- the Slack post

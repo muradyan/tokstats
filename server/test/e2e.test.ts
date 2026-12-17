@@ -121,6 +121,7 @@ function startGitHub(): Promise<number> {
       if (req.url === "/graphql" && JSON.parse(body).query.includes("search(")) {
         const { query, variables } = JSON.parse(body);
         if (req.headers.authorization !== "Bearer inst-6" || !String(variables.q).startsWith("org:acme ")) return res.end(JSON.stringify({ data: { search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }));
+        if (String(variables.q).includes("created:<")) return res.end(JSON.stringify({ data: { search: { issueCount: 4 } } }));
         const nodes = query.includes("reviewRequests") ? acmeOpen : String(variables.q).includes(`merged:${lastWeek}..`) ? acmeMerged : [];
         return res.end(JSON.stringify({ data: { search: { issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }));
       }
@@ -488,6 +489,7 @@ describe("tokstats.dev", () => {
     const text = await page.text();
     expect(text).toContain("acme · PR checks");
     expect(text).toContain("api#9");
+    expect(text).toContain("4 open PRs are older than 30 days");
     expect((await fetch(local(sc.body.url) + "x")).status).toBe(404);
     const sc2 = await api("POST", "/api/teams/acme/screen", undefined, token);
     expect((await fetch(local(sc.body.url))).status).toBe(404);

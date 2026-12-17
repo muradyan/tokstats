@@ -339,11 +339,17 @@ export async function fetchFacts(env: GitHubEnv, urls: string[]): Promise<PrFact
 export class NoAccess extends Error {}
 
 export async function graphql(env: GitHubEnv, token: string, query: string, variables: Record<string, unknown> = {}): Promise<any> {
-  const res = await fetch(`${env.GITHUB_API}/graphql`, {
-    method: "POST",
-    headers: { ...headers(env, token), "Content-Type": "application/json" },
-    body: JSON.stringify({ query, variables }),
-  });
+  let res: Response;
+  // GitHub sometimes answers a large search with a 502 or 504 page: try one more time.
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(`${env.GITHUB_API}/graphql`, {
+      method: "POST",
+      headers: { ...headers(env, token), "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+    });
+    if (res.status < 500 || attempt >= 1) break;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
   if (res.status === 403 || res.status === 429) throw new GitHubBusy("GitHub refused the query for now (rate limit); try again later");
   if (!res.ok) throw new Error(`GitHub GraphQL answered ${res.status}`);
   const body = (await res.json()) as { data?: any; errors?: { message: string }[] };
