@@ -3,11 +3,12 @@
 import { esc, fmtN, renderCard, shortTokens } from "./card";
 import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
-import { DeployInfo, TeamSettings, TeamWeek, Waiting, activeRepos, compact, dur, people, weekRange } from "./team";
+import { DeployInfo, TeamSettings, TeamWeek, Waiting, activeRepos, compact, dur, people, shortDay, weekRange } from "./team";
 
 // Review status colors (STATUSES order): validated as a categorical set for light
 // and dark (dataviz validator); "none" is the neutral gray.
 const STATUS_LABELS = ["AI review + approval", "AI review only", "approval only", "no review"];
+const STATUS_SHORT = ["AI + approval", "AI only", "approval only", "none"]; // the legend
 
 const REPO = "https://github.com/muradyan/tokstats";
 
@@ -71,7 +72,7 @@ body.screen .cb.s1{background:var(--gray)}body.screen .cb.s2{background:var(--ac
 body.screen .cb.now{opacity:.55}
 body.screen .cv{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font-size:.78em;color:var(--fg);white-space:nowrap;padding-bottom:3px;font-variant-numeric:tabular-nums}
 body.screen .cx{display:flex;gap:.5vw;margin-top:.5vh}
-body.screen .cx div{flex:1;text-align:center;font-size:.7em;color:var(--muted);line-height:1.2;min-width:0}
+body.screen .cx div{flex:1;text-align:center;font-size:.7em;color:var(--muted);line-height:1.2;min-width:0;white-space:nowrap}
 body.screen .hrows{display:flex;flex-direction:column;gap:1vh}
 body.screen .hrow{display:grid;grid-template-columns:minmax(0,11.5em) 1fr auto;align-items:center;gap:.6vw}
 body.screen .hrow.l4{grid-template-columns:minmax(0,11.5em) 1fr auto 3.2em}
@@ -85,6 +86,9 @@ body.screen .hval .m,body.screen .hl{color:var(--muted)}
 body.screen .hl{font-size:.8em;text-align:right;font-variant-numeric:tabular-nums}
 body.screen section h2+.legend{margin-top:-.3vh}
 body.screen .stack{display:flex;flex-direction:column;gap:1.4vh}
+/* The charts share the height of the column, so that all of them fit on the screen. */
+body.screen .stack>.chart{min-height:0;display:flex;flex-direction:column}
+body.screen .stack>.chart>.cols-chart{flex:1;min-height:2.5em}
 body.screen table.heat{border-collapse:separate;border-spacing:2px}
 body.screen table.heat th,body.screen table.heat td{border-bottom:0;padding:.6vh .45vw}
 body.screen table.heat th.wk{font-size:.75em;line-height:1.2;font-weight:600}
@@ -374,7 +378,15 @@ export function teamScreenPage(
         `<div class="cb s2${cur}" style="height:${v === null ? 0 : pctOf(v, maxWait)}%"><span class="cv">${v === null ? "" : dur(v)}</span></div></div>`;
     })
     .join("");
-  const axis = `<div class="cx">${trend.map((w) => `<div>${label(w)}</div>`).join("")}</div>`;
+  // One line for each week (its Monday), so that four charts fit in one column.
+  const axis = `<div class="cx">${trend
+    .map((w, i) => {
+      if (w.week === now.week) return "<div>now</div>";
+      const [day, month] = shortDay(w.week).split(" ");
+      const newMonth = i === 0 || shortDay(trend[i - 1].week).split(" ")[1] !== month;
+      return `<div>${esc(newMonth ? `${day} ${month}` : day)}</div>`;
+    })
+    .join("")}</div>`;
   // Review status of the merged PRs, each week as 100%: "AI review + approval" at the bottom.
   const statusCols = trend
     .map((w) => {
@@ -386,7 +398,7 @@ export function teamScreenPage(
       return `<div class="cc" title="${esc(tip)}"><div class="scol${w.week === now.week ? " now" : ""}">${segs}<span class="cv">${n ? `${Math.round((100 * w.status[0]) / n)}%` : ""}</span></div></div>`;
     })
     .join("");
-  const statusLegend = `<div class="legend">${STATUS_LABELS.map((l, i) => `<span><span class="key st${i}"></span>${l}</span>`).join("")}</div>`;
+  const statusLegend = `<div class="legend">${STATUS_SHORT.map((l, i) => `<span><span class="key st${i}"></span>${l}</span>`).join("")}</div>`;
   // Prod deploys per week (DORA deployment frequency), from the deploy workflows.
   let deploySection = "";
   if (deploys?.status === "no_access") {
@@ -404,7 +416,7 @@ export function teamScreenPage(
     const note = deploys.status === "pending"
       ? `first read: ${fmtN(deploys.repos_scanned)} of ${fmtN(deploys.repos_total)} repos so far`
       : `successful prod runs of the deploy workflows in ${fmtN(deploys.repos_with_deploys)} repos`;
-    deploySection = `<div><h2>Prod deploys per week</h2><div class="legend"><span>${note}</span></div><div class="cols-chart" style="height:6vh">${depCols}</div>${axis}</div>`;
+    deploySection = `<div class="chart" style="flex:2"><h2>Prod deploys per week</h2><div class="legend"><span>${note}</span></div><div class="cols-chart">${depCols}</div>${axis}</div>`;
   }
   // Merged PRs by person: 4 weeks, the oldest first in the mini columns.
   const four = [now, ...full].slice(0, 4);
@@ -450,14 +462,14 @@ export function teamScreenPage(
 <p class="lead">This week: ${esc(weekRange(now.week))} (Monday to Sunday, UTC) · updated ${updated} UTC · ${fmtN(now.repos)} repos, ${fmtN(now.people)} people${who}</p></div>
 <div class="tiles">${tiles.join("")}</div>
 <div class="grid">
-<section class="stack"><div><h2>PRs per week</h2><div class="legend"><span><span class="key s1"></span>opened</span><span><span class="key s2"></span>merged</span><span>(this week: so far)</span></div>
-<div class="cols-chart" style="height:${deploySection ? 11 : 14}vh">${flowCols}</div>${axis}</div>
-<div><h2>Review status of merged PRs</h2>${statusLegend}
-<div class="cols-chart" style="height:${deploySection ? 9 : 12}vh">${statusCols}</div>${axis}</div>
-<div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
-<div class="cols-chart" style="height:${deploySection ? 6 : 9}vh">${waitCols}</div>${axis}</div>
+<section class="stack"><div class="chart" style="flex:3"><h2>PRs per week</h2><div class="legend"><span><span class="key s1"></span>opened</span><span><span class="key s2"></span>merged</span><span>(this week: so far)</span></div>
+<div class="cols-chart">${flowCols}</div>${axis}</div>
+<div class="chart" style="flex:2.6"><h2>Review status of merged PRs</h2>${statusLegend}
+<div class="cols-chart">${statusCols}</div>${axis}</div>
+<div class="chart" style="flex:2"><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
+<div class="cols-chart">${waitCols}</div>${axis}</div>
 ${deploySection}
-<p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
+<p class="note">Weeks run Monday to Sunday (UTC), weekends included; a chart shows the Monday of each week.</p></section>
 <section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table><p class="note">PRs count for their author. Lines: added and removed, without generated files; a changed line counts as one of each. Review: the review status of their merged PRs. Approved: PRs of others that they approved, manually or with an AI review.</p>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Waiting for a review</h2>${waitRows ? `<div class="legend"><span>open PRs from the last 30 days with no review, oldest first</span></div><div class="hrows">${waitRows}</div>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note" style="margin-top:1vh">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
