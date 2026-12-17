@@ -47,6 +47,7 @@ export interface Env extends GitHubEnv {
   DB: D1Database;
   SECRETS_KEY?: string; // base64, 32 bytes: encrypts the Slack webhook URLs of teams
   SLACK_WEBHOOK_PREFIX?: string; // a test sets a local mock
+  HTTPS_ONLY?: string; // "0": no redirect from http to https (wrangler dev in the tests)
 }
 
 const LINK_TTL_MS = 10 * 60_000;
@@ -1026,6 +1027,11 @@ async function publicProfile(env: Env, login: string): Promise<Profile | null> {
 
 async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
+  // Always HTTPS: the sign-in cookies are Secure, and GitHub knows only the https callback.
+  if (url.protocol === "http:" && env.HTTPS_ONLY !== "0" && (req.method === "GET" || req.method === "HEAD")) {
+    url.protocol = "https:";
+    return new Response(null, { status: 301, headers: { Location: url.toString(), "Cache-Control": "no-store" } });
+  }
   const origin = url.origin;
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const method = req.method;

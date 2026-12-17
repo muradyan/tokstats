@@ -182,7 +182,7 @@ beforeAll(async () => {
       "dev", "--local", "--port", String(port), "--persist-to", dir, "--test-scheduled",
       "--var", `GITHUB_API:http://127.0.0.1:${ghPort}`, "--var", "GITHUB_TOKEN:test-token",
       "--var", "GITHUB_APP_ID:123", "--var", `GITHUB_APP_KEY:${appPem.replace(/\n/g, "")}`, "--var", "GITHUB_APP_SLUG:tokstats-test",
-      "--var", `GITHUB_WEB:http://127.0.0.1:${ghPort}`, "--var", "GITHUB_APP_CLIENT_ID:Iv-test", "--var", "GITHUB_APP_CLIENT_SECRET:oauth-secret",
+      "--var", `GITHUB_WEB:http://127.0.0.1:${ghPort}`, "--var", "GITHUB_APP_CLIENT_ID:Iv-test", "--var", "GITHUB_APP_CLIENT_SECRET:oauth-secret", "--var", "HTTPS_ONLY:0",
       "--var", `SLACK_WEBHOOK_PREFIX:http://127.0.0.1:${ghPort}/slack/`, "--var", `SECRETS_KEY:${Buffer.alloc(32, 7).toString("base64")}`,
     ],
     { cwd, stdio: "ignore" },
