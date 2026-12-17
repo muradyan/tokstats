@@ -248,7 +248,7 @@ tokstats team screen my-org                    # a secret link to the team page,
 
 For the screen without a Slack post, use `tokstats team setup my-org --no-slack`.
 After a settings change, `tokstats team refresh my-org` computes the last 9
-weeks again (3 weeks for each server request).
+weeks again (2 weeks for each server request).
 
 The team page is at `https://tokstats.dev/t/my-org`. It asks for a sign-in
 with GitHub, and only members of the organization can see it. It shows this week so far against last
@@ -270,6 +270,10 @@ over week:
 - **Merged PRs by person** for the two weeks, with the lines per PR next to
   the count (without generated files). A large count of very small PRs shows.
 - **The most active repos** (merged PRs in the two weeks).
+- **Prod deploys per week** (DORA deployment frequency): successful runs of
+  the deploy workflows (GitHub Actions; the name or file has "deploy") on the
+  default branch, from a release, or for a version tag. The App needs
+  "Actions: read" for this.
 - **Waiting for a review:** open PRs from the last 30 days that have no review
   yet, oldest first, and the count of older open PRs.
 - **Reviews (the post only):** the % of merged PRs with a review before the

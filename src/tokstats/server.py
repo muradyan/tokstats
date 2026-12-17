@@ -356,7 +356,7 @@ def team_preview(org: str, send: bool = False) -> Dict[str, Any]:
 
 
 def team_refresh(org: str, weeks: int = 9) -> List[str]:
-    """Compute the weeks again, 3 weeks for each request (the server's limit)."""
+    """Compute the weeks again, 2 weeks for each request (the server's limit)."""
     done: List[str] = []
     start: Optional[int] = 0
     while start is not None:

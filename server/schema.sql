@@ -144,3 +144,29 @@ CREATE TABLE IF NOT EXISTS sessions (
   created INTEGER NOT NULL,
   expires INTEGER NOT NULL
 );
+
+-- Deployment frequency (DORA): the repos of a team, their deploy workflows,
+-- and the successful prod runs. The Worker also creates these tables itself
+-- (ensureDeploySchema), so a deploy needs no manual schema step.
+CREATE TABLE IF NOT EXISTS team_repos (
+  org TEXT NOT NULL,
+  repo TEXT NOT NULL,         -- owner/name
+  default_branch TEXT NOT NULL,
+  pushed_at INTEGER,
+  workflows TEXT,             -- JSON: the deploy workflows [{id, name, path}]
+  workflows_at INTEGER,
+  runs_at INTEGER,            -- the last read of the runs
+  PRIMARY KEY (org, repo)
+);
+CREATE TABLE IF NOT EXISTS team_deploys (
+  org TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  run_id INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (org, run_id)
+);
+CREATE TABLE IF NOT EXISTS team_deploy_state (
+  org TEXT PRIMARY KEY,
+  status TEXT NOT NULL,       -- ok, pending or no_access (the App has no "Actions: read")
+  repos_at INTEGER
+);

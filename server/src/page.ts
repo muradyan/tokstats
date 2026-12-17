@@ -3,7 +3,7 @@
 import { esc, fmtN, renderCard, shortTokens } from "./card";
 import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
-import { TeamSettings, TeamWeek, Waiting, activeRepos, compact, dur, people, weekRange } from "./team";
+import { DeployInfo, TeamSettings, TeamWeek, Waiting, activeRepos, compact, dur, people, weekRange } from "./team";
 
 const REPO = "https://github.com/muradyan/tokstats";
 
@@ -154,9 +154,9 @@ export function privacyPage(): string {
 <h2>Third parties</h2>
 <p>The service runs on Cloudflare Workers and Cloudflare D1. It calls the GitHub API to check gists and PRs. It has no ads, no trackers and no analytics.</p>
 <h2>The GitHub App</h2>
-<p>The tokstats.dev GitHub App can read pull requests and the members of an organization. It cannot read code or change anything. When an account or organization installs it, the server uses it for two things:</p>
+<p>The tokstats.dev GitHub App can read pull requests, GitHub Actions runs and the members of an organization. It cannot read code or change anything. When an account or organization installs it, the server uses it for two things:</p>
 <ul><li>The PRs that users of tokstats upload: the state, the author, the merge date, the size and the layers. The server reads the file paths to find the layers, but it does not keep them.</li>
-<li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs, review counts and lines of each login, and the merged PRs of each repository), the open PRs that wait for a review (link, repository, age and the requested reviewers), and the Slack webhook URL (encrypted). It reads review comments only to find AI reviews, and does not keep them. It never keeps PR titles, descriptions, comments, file paths or code. The database is Cloudflare D1 in Eastern Europe. The member list tells the server who is an admin.</li></ul>
+<li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs, review counts and lines of each login, and the merged PRs of each repository), the open PRs that wait for a review (link, repository, age and the requested reviewers), and the Slack webhook URL (encrypted). For the prod deploys, it keeps the repository names, their deploy workflows, and the ID and time of each successful prod run. It reads review comments only to find AI reviews, and does not keep them. It never keeps PR titles, descriptions, comments, file paths or code. The database is Cloudflare D1 in Eastern Europe. The member list tells the server who is an admin.</li></ul>
 <p>The team page (<code>/t/ORG</code>) asks you to sign in with GitHub, and shows only to members of the organization. The server uses the GitHub sign-in one time to learn your login, and does not keep the GitHub token. A cookie keeps you signed in for 30 days; <a href="/auth/logout">sign out</a> deletes it.</p>
 <p>Uninstall the App on GitHub at any time. <code>tokstats team remove ORG</code> deletes the data of a team.</p>
 <h2>Contact</h2>
@@ -314,6 +314,7 @@ export function teamScreenPage(
   weeks: TeamWeek[],
   live: TeamLive | null,
   viewer: string | null = null,
+  deploys?: DeployInfo,
 ): string {
   const title = `${org} · PRs`;
   const who = viewer ? ` · signed in as ${esc(viewer)} (<a href="/auth/logout">sign out</a>)` : "";
@@ -361,6 +362,25 @@ export function teamScreenPage(
     })
     .join("");
   const axis = `<div class="cx">${trend.map((w) => `<div>${label(w)}</div>`).join("")}</div>`;
+  // Prod deploys per week (DORA deployment frequency), from the deploy workflows.
+  let deploySection = "";
+  if (deploys?.status === "no_access") {
+    deploySection = `<div><h2>Prod deploys per week</h2><p class="note">The GitHub App needs the permission "Actions: read". An owner of the organization must accept it.</p></div>`;
+  } else if (deploys && deploys.repos_total) {
+    const maxDep = Math.max(1, ...trend.map((w) => deploys.weeks[w.week]?.deploys ?? 0));
+    const depCols = trend
+      .map((w) => {
+        const d = deploys.weeks[w.week];
+        const cur = w.week === now.week ? " now" : "";
+        const tip = `${w.week === now.week ? "This week so far" : weekRange(w.week)}: ${d?.deploys ?? 0} prod deploys in ${d?.repos ?? 0} repos`;
+        return `<div class="cc" title="${esc(tip)}"><div class="cb s2${cur}" style="height:${pctOf(d?.deploys ?? 0, maxDep)}%"><span class="cv">${fmtN(d?.deploys ?? 0)}</span></div></div>`;
+      })
+      .join("");
+    const note = deploys.status === "pending"
+      ? `first read: ${fmtN(deploys.repos_scanned)} of ${fmtN(deploys.repos_total)} repos so far`
+      : `successful prod runs of the deploy workflows in ${fmtN(deploys.repos_with_deploys)} repos`;
+    deploySection = `<div><h2>Prod deploys per week</h2><div class="legend"><span>${note}</span></div><div class="cols-chart" style="height:11vh">${depCols}</div>${axis}</div>`;
+  }
   // Merged PRs by person: 4 weeks, the oldest first in the mini columns.
   const four = [now, ...full].slice(0, 4);
   const ppl = people(four).slice(0, 12);
@@ -401,9 +421,10 @@ export function teamScreenPage(
 <div class="tiles">${tiles.join("")}</div>
 <div class="grid">
 <section class="stack"><div><h2>PRs per week</h2><div class="legend"><span><span class="key s1"></span>opened</span><span><span class="key s2"></span>merged</span><span>(this week: so far)</span></div>
-<div class="cols-chart" style="height:24vh">${flowCols}</div>${axis}</div>
+<div class="cols-chart" style="height:${deploySection ? 17 : 24}vh">${flowCols}</div>${axis}</div>
 <div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
-<div class="cols-chart" style="height:16vh">${waitCols}</div>${axis}</div>
+<div class="cols-chart" style="height:${deploySection ? 11 : 16}vh">${waitCols}</div>${axis}</div>
+${deploySection}
 <p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
 <section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table><p class="note">PRs count for their author. Lines: added and removed, without generated files; a changed line counts as one of each.</p>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>

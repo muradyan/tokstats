@@ -15,6 +15,7 @@ export interface TeamSettings {
   ai_ignore: string; // regular expression: a bot comment that matches it is not a review (for example a setup error)
   risky: string[]; // layers that need a human review
   post_hour: number; // the hour (UTC) on Monday for the Slack post
+  deploy_workflow: string; // regular expression (case-insensitive) for the name or file of a deploy workflow
 }
 
 export const DEFAULT_SETTINGS: TeamSettings = {
@@ -23,6 +24,7 @@ export const DEFAULT_SETTINGS: TeamSettings = {
   ai_ignore: "More than one Claude organization|none has been chosen|not (yet )?(set up|connected|enabled)",
   risky: ["database", "auth", "infrastructure"],
   post_hour: 8,
+  deploy_workflow: "deploy",
 };
 
 const RISKY_LAYERS = new Set(["database", "auth", "infrastructure", "api", "ui", "mobile", "backend"]);
@@ -49,6 +51,14 @@ export function checkSettings(input: unknown, base: TeamSettings = DEFAULT_SETTI
   } catch {
     throw new BadSettings("ai_ignore is not a valid regular expression");
   }
+  if (typeof s.deploy_workflow !== "string" || !s.deploy_workflow || s.deploy_workflow.length > 200) {
+    throw new BadSettings("deploy_workflow must be a short text");
+  }
+  try {
+    new RegExp(s.deploy_workflow, "i");
+  } catch {
+    throw new BadSettings("deploy_workflow is not a valid regular expression");
+  }
   if (!Array.isArray(s.ai_bots) || s.ai_bots.length > 20 || !s.ai_bots.every((b) => typeof b === "string" && LOGIN.test(b))) {
     throw new BadSettings("ai_bots must be a list of GitHub logins (20 or less)");
   }
@@ -62,6 +72,7 @@ export function checkSettings(input: unknown, base: TeamSettings = DEFAULT_SETTI
     ai_ignore: s.ai_ignore,
     risky: [...new Set(s.risky)],
     post_hour: s.post_hour,
+    deploy_workflow: s.deploy_workflow,
   };
 }
 
@@ -496,6 +507,7 @@ export function slackText(
   waiting: { list: Waiting[]; stale: number; total?: number },
   s: TeamSettings,
   pageUrl?: string,
+  deploys?: DeployInfo,
 ): string[] {
   const p = before[0];
   const out: string[] = [];
@@ -519,6 +531,13 @@ export function slackText(
       ` · merged in less than 10 minutes with no review: ${w.fast_unchecked}` +
       (w.risky ? ` · risky PRs (${s.risky.join(", ")}) with a human review: ${w.risky_human} of ${w.risky}` : ""),
   );
+  if (deploys && deploys.status !== "no_access" && deploys.repos_with_deploys) {
+    const d = deploys.weeks[w.week]?.deploys ?? 0;
+    const dp = p ? (deploys.weeks[p.week]?.deploys ?? 0) : undefined;
+    out[0] +=
+      `\n*Prod deploys:* ${d}${versus(d, dp, "the week before")} in ${deploys.weeks[w.week]?.repos ?? 0} repos` +
+      (deploys.status === "pending" ? ` (first read: ${deploys.repos_scanned} of ${deploys.repos_total} repos)` : "");
+  }
   const four = [w, ...before].slice(0, 4);
   const ppl = people(four).slice(0, 15);
   if (ppl.length) {
@@ -568,4 +587,73 @@ export function teamHome(org: string | undefined, path: string): "page" | "redir
 // (the split came in v0.6.3). The hourly update computes it again from GitHub.
 export function oldWeek(w: TeamWeek): boolean {
   return Object.values(w.by_author ?? {}).some((a) => a[3] === undefined || a[4] === undefined);
+}
+
+// ---------------------------------------------------------------- deployment frequency (DORA)
+//
+// A prod deploy is a successful run of a deploy workflow (GitHub Actions) on
+// the default branch, from a release, or for a version tag. A run on another
+// branch (for example dev) is not a prod deploy.
+
+export interface GhWorkflow {
+  id: number;
+  name: string;
+  path: string;
+  state?: string;
+}
+
+export interface GhRun {
+  id: number;
+  name?: string | null;
+  display_title?: string | null;
+  head_branch: string | null;
+  event: string;
+  conclusion: string | null;
+  created_at: string;
+}
+
+// Deploy workflows: active, and the name or the file matches the setting.
+// Workflows for tests, e2e, previews and lint are not deploys, also when
+// their name has "deploy" in it.
+export function deployWorkflows(list: GhWorkflow[], s: TeamSettings): GhWorkflow[] {
+  const re = new RegExp(s.deploy_workflow, "i");
+  const not = /\b(e2e|tests?|preview|lint|pr[-_ ]?check)\b/i;
+  return list
+    .filter((w) => (w.state ?? "active") === "active")
+    .filter((w) => re.test(w.name) || re.test(w.path))
+    .filter((w) => !not.test(w.name) && !not.test(w.path.split("/").pop() ?? ""))
+    .map((w) => ({ id: w.id, name: w.name, path: w.path }));
+}
+
+export function isProdRun(run: GhRun, defaultBranch: string): boolean {
+  if (run.conclusion !== "success") return false;
+  if (run.event === "release") return true;
+  const branch = run.head_branch ?? "";
+  if (branch === defaultBranch) return true;
+  if (/^v?\d+\.\d+(\.\d+)?([-+.][\w.]+)?$/.test(branch)) return true; // a version tag
+  // A manual deploy ("Deploy prod", "manual deploy to production") from another branch.
+  return run.event === "workflow_dispatch" && /\bprod(uction)?\b/i.test(`${run.name ?? ""} ${run.display_title ?? ""}`);
+}
+
+export interface DeployWeek {
+  deploys: number;
+  repos: number; // repos with one or more prod deploys in the week
+}
+
+export function deploysByWeek(rows: { repo: string; at: number }[]): Record<string, DeployWeek> {
+  const out: Record<string, { deploys: number; repos: Set<string> }> = {};
+  for (const r of rows) {
+    const w = (out[weekOf(r.at)] ??= { deploys: 0, repos: new Set() });
+    w.deploys += 1;
+    w.repos.add(r.repo);
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, { deploys: v.deploys, repos: v.repos.size }]));
+}
+
+export interface DeployInfo {
+  status: "ok" | "no_access" | "pending";
+  weeks: Record<string, DeployWeek>;
+  repos_with_deploys: number; // repos that have a deploy workflow
+  repos_scanned: number; // repos that the server read one or more times
+  repos_total: number;
 }

@@ -8,7 +8,7 @@ import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 import { signedOutPage, teamNoAccessPage, teamScreenPage } from "../src/page";
 import type { TeamWeek } from "../src/team";
-import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, storedSettings, weekRange, addWeeks, checkSettings, prCheck, oldWeek, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
+import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, deployWorkflows, deploysByWeek, isProdRun, storedSettings, weekRange, addWeeks, checkSettings, prCheck, oldWeek, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
   const b = new Uint8Array(36);
@@ -487,5 +487,60 @@ describe("oldWeek", () => {
   it("keeps a week in the current format, and an empty week", () => {
     expect(oldWeek(week({ ann: [2, 1, 30, 20, 10] }))).toBe(false);
     expect(oldWeek(week({}))).toBe(false);
+  });
+});
+
+describe("deployment frequency", () => {
+  const s = DEFAULT_SETTINGS;
+  const run = (o: Partial<import("../src/team").GhRun>) => ({ id: 1, head_branch: "main", event: "push", conclusion: "success", created_at: "2026-12-08T10:00:00Z", ...o });
+
+  it("finds the deploy workflows, not tests or previews", () => {
+    const wfs = deployWorkflows([
+      { id: 1, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active" },
+      { id: 2, name: "CI", path: ".github/workflows/ci.yml", state: "active" },
+      { id: 3, name: "Deploy ECS prod when a release tag is pushed", path: ".github/workflows/release-deploy.yml", state: "active" },
+      { id: 4, name: "Deploy preview", path: ".github/workflows/preview.yml", state: "active" },
+      { id: 5, name: "E2E dev", path: ".github/workflows/e2e-deploy-dev.yml", state: "active" },
+      { id: 6, name: "Deploy (old)", path: ".github/workflows/deploy-old.yml", state: "disabled_manually" },
+      { id: 7, name: "release", path: ".github/workflows/release.yml", state: "active" },
+    ], s);
+    expect(wfs.map((w) => w.id)).toEqual([1, 3]);
+  });
+
+  it("counts a successful run on the default branch, a release or a version tag as a prod deploy", () => {
+    expect(isProdRun(run({}), "main")).toBe(true);
+    expect(isProdRun(run({ head_branch: "dev" }), "main")).toBe(false);
+    expect(isProdRun(run({ conclusion: "failure" }), "main")).toBe(false);
+    expect(isProdRun(run({ head_branch: "v1.4.0", event: "push" }), "main")).toBe(true);
+    expect(isProdRun(run({ head_branch: "1.2.3-rc.1" }), "main")).toBe(true);
+    expect(isProdRun(run({ head_branch: "feat/x", event: "release" }), "main")).toBe(true);
+    expect(isProdRun(run({ head_branch: "dev", event: "workflow_dispatch", display_title: "Deploy prod" }), "main")).toBe(true);
+    expect(isProdRun(run({ head_branch: "dev", event: "workflow_dispatch", display_title: "Deploy dev" }), "main")).toBe(false);
+  });
+
+  it("sums the deploys and the repos for each week (Monday to Sunday)", () => {
+    const d = deploysByWeek([
+      { repo: "acme/api", at: Date.parse("2026-12-07T09:00:00Z") },
+      { repo: "acme/api", at: Date.parse("2026-12-13T23:00:00Z") }, // Sunday: the same week
+      { repo: "acme/web", at: Date.parse("2026-12-10T09:00:00Z") },
+      { repo: "acme/web", at: Date.parse("2026-12-14T00:30:00Z") }, // Monday: the next week
+    ]);
+    expect(d).toEqual({ "2026-12-07": { deploys: 3, repos: 2 }, "2026-12-14": { deploys: 1, repos: 1 } });
+  });
+
+  it("shows the deploy chart, or what is missing", () => {
+    const w = { ...summarizeWeek("2026-12-14", [teamPr(1)], s), opened: 1 };
+    const live = { computed: Date.parse("2026-12-17T10:00:00Z"), waiting: [], total: 0, stale: 0 };
+    const ok = teamScreenPage("acme", s, w, [w], live, null, {
+      status: "ok", weeks: { "2026-12-14": { deploys: 12, repos: 3 } }, repos_with_deploys: 5, repos_scanned: 9, repos_total: 9,
+    });
+    expect(ok).toContain("Prod deploys per week");
+    expect(ok).toContain('title="This week so far: 12 prod deploys in 3 repos"');
+    expect(ok).toContain("successful prod runs of the deploy workflows in 5 repos");
+    const pending = teamScreenPage("acme", s, w, [w], live, null, { status: "pending", weeks: {}, repos_with_deploys: 1, repos_scanned: 4, repos_total: 9 });
+    expect(pending).toContain("first read: 4 of 9 repos so far");
+    const noAccess = teamScreenPage("acme", s, w, [w], live, null, { status: "no_access", weeks: {}, repos_with_deploys: 0, repos_scanned: 0, repos_total: 0 });
+    expect(noAccess).toContain('needs the permission "Actions: read"');
+    expect(teamScreenPage("acme", s, w, [w], live)).not.toContain("Prod deploys");
   });
 });

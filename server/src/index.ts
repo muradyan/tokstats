@@ -20,6 +20,7 @@ import {
   oauthUser,
   orgRole,
   orgToken,
+  restGet,
   installationAccount,
   prOwner,
 } from "./github";
@@ -35,6 +36,12 @@ import {
   addWeeks,
   checkSettings,
   computeWeek,
+  DeployInfo,
+  GhRun,
+  GhWorkflow,
+  deployWorkflows,
+  deploysByWeek,
+  isProdRun,
   oldWeek,
   openPrs,
   slackPayload,
@@ -737,9 +744,13 @@ async function getTeam(env: Env, a: Auth, org: string): Promise<Response> {
 
 async function deleteTeam(env: Env, a: Auth, org: string): Promise<Response> {
   await teamAdmin(env, a, org);
+  await ensureDeploySchema(env);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM teams WHERE org = ?").bind(org.toLowerCase()),
     env.DB.prepare("DELETE FROM team_weeks WHERE org = ?").bind(org.toLowerCase()),
+    env.DB.prepare("DELETE FROM team_repos WHERE org = ?").bind(org.toLowerCase()),
+    env.DB.prepare("DELETE FROM team_deploys WHERE org = ?").bind(org.toLowerCase()),
+    env.DB.prepare("DELETE FROM team_deploy_state WHERE org = ?").bind(org.toLowerCase()),
   ]);
   return json({ deleted: true });
 }
@@ -777,7 +788,8 @@ async function teamPost(env: Env, t: TeamRow, week: string, backfill: number): P
   }
   const o = await openPrs(gql, t.login);
   const waiting = waitingList(o.prs, s, Date.now(), 5, o.stale);
-  return { week: w, parts: slackText(t.login, w, before, waiting, s) };
+  const deploys = await deployInfo(env, t.org).catch(() => undefined);
+  return { week: w, parts: slackText(t.login, w, before, waiting, s, undefined, deploys) };
 }
 
 async function sendSlack(env: Env, t: TeamRow, parts: string[]): Promise<void> {
@@ -833,10 +845,10 @@ async function refreshLive(env: Env, t: TeamRow, backfill: number, now = Date.no
 
 // Compute weeks again (after a settings change, or a new field in the week
 // data): weeks `from` to `from + 2` back from the current week (0 = this
-// week, which also updates the open PRs). One request reads at most 3 weeks,
+// week, which also updates the open PRs). One request reads at most 2 weeks,
 // so that it stays under the subrequest limit of one Worker request; the CLI
 // sends the next request with `next`.
-const REFRESH_STEP = 3;
+const REFRESH_STEP = 2;
 
 async function teamRefresh(req: Request, env: Env, a: Auth, org: string): Promise<Response> {
   await teamAdmin(env, a, org);
@@ -904,7 +916,8 @@ async function renderTeam(env: Env, t: TeamRow, viewer: string | null): Promise<
   const weeks = rows.results.map((r) => JSON.parse(r.data) as TeamWeek);
   const current = weekOf(Date.now());
   const now = weeks.find((w) => w.week === current) ?? null;
-  return pageResponse(teamScreenPage(t.login, storedSettings(t.settings), now, weeks, t.live ? (JSON.parse(t.live) as TeamLive) : null, viewer));
+  const deploys = await deployInfo(env, t.org);
+  return pageResponse(teamScreenPage(t.login, storedSettings(t.settings), now, weeks, t.live ? (JSON.parse(t.live) as TeamLive) : null, viewer, deploys));
 }
 
 // The secret link for an office screen: no sign-in.
@@ -1014,6 +1027,132 @@ async function authLogout(req: Request, url: URL, env: Env): Promise<Response> {
   return pageResponse(signedOutPage(NEXT.test(next) ? next : "/"), 200, { "Set-Cookie": setCookie(SESSION_COOKIE, "", 0) });
 }
 
+// ---------------------------------------------------------------- deployment frequency
+
+// The tables of the deploy data. The Worker creates them itself, so that a
+// deploy of a new version needs no manual schema step (also see schema.sql).
+let deploySchemaReady = false;
+
+async function ensureDeploySchema(env: Env): Promise<void> {
+  if (deploySchemaReady) return;
+  await env.DB.batch([
+    env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS team_repos (org TEXT NOT NULL, repo TEXT NOT NULL, default_branch TEXT NOT NULL, pushed_at INTEGER, workflows TEXT, workflows_at INTEGER, runs_at INTEGER, PRIMARY KEY (org, repo))",
+    ),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_deploys (org TEXT NOT NULL, repo TEXT NOT NULL, run_id INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (org, run_id))"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS team_deploy_state (org TEXT PRIMARY KEY, status TEXT NOT NULL, repos_at INTEGER)"),
+  ]);
+  deploySchemaReady = true;
+}
+
+const DEPLOY_WEEKS = 9;
+const ACTIVE_REPO_DAYS = 70;
+
+// Read the prod deploys of a team, at most `budget` GitHub calls: the repo
+// list (once a day), the workflows of a repo (once a day), and the new runs of
+// its deploy workflows. The repos that the server read longest ago come first.
+export async function scanDeploys(env: Env, t: TeamRow, budget: number, now = Date.now()): Promise<void> {
+  await ensureDeploySchema(env);
+  const s = storedSettings(t.settings);
+  const token = await orgToken(env, t.login);
+  let calls = 0;
+  const setStatus = (status: string, reposAt?: number) =>
+    env.DB.prepare(
+      "INSERT INTO team_deploy_state (org, status, repos_at) VALUES (?, ?, ?) ON CONFLICT(org) DO UPDATE SET status = excluded.status, repos_at = COALESCE(excluded.repos_at, team_deploy_state.repos_at)",
+    )
+      .bind(t.org, status, reposAt ?? null)
+      .run();
+  const state = await env.DB.prepare("SELECT status, repos_at FROM team_deploy_state WHERE org = ?").bind(t.org).first<{ status: string; repos_at: number | null }>();
+  if (!state?.repos_at || now - state.repos_at > 24 * 3600_000) {
+    const keep: string[] = [];
+    for (let page = 1; page <= 5 && calls < budget; page++) {
+      const res = await restGet(env, token, `/installation/repositories?per_page=100&page=${page}`);
+      calls += 1;
+      if (!res.ok) throw new Error(`GitHub answered ${res.status} for the repositories`);
+      const list = ((await res.json()) as { repositories: { full_name: string; default_branch: string; pushed_at: string | null; archived: boolean }[] }).repositories;
+      for (const r of list) {
+        if (r.archived || !r.pushed_at || now - Date.parse(r.pushed_at) > ACTIVE_REPO_DAYS * 24 * 3600_000) continue;
+        keep.push(r.full_name);
+        await env.DB.prepare(
+          "INSERT INTO team_repos (org, repo, default_branch, pushed_at) VALUES (?, ?, ?, ?) ON CONFLICT(org, repo) DO UPDATE SET default_branch = excluded.default_branch, pushed_at = excluded.pushed_at",
+        )
+          .bind(t.org, r.full_name, r.default_branch || "main", Date.parse(r.pushed_at))
+          .run();
+      }
+      if (list.length < 100) {
+        await setStatus(state?.status === "no_access" ? "pending" : (state?.status ?? "pending"), now);
+        break;
+      }
+    }
+  }
+  const repos = await env.DB.prepare("SELECT repo, default_branch, workflows, workflows_at, runs_at FROM team_repos WHERE org = ? ORDER BY COALESCE(runs_at, 0) ASC")
+    .bind(t.org)
+    .all<{ repo: string; default_branch: string; workflows: string | null; workflows_at: number | null; runs_at: number | null }>();
+  for (const r of repos.results) {
+    if (calls >= budget) break;
+    let wfs: GhWorkflow[] = r.workflows ? JSON.parse(r.workflows) : [];
+    if (!r.workflows_at || now - r.workflows_at > 24 * 3600_000) {
+      const res = await restGet(env, token, `/repos/${r.repo}/actions/workflows?per_page=100`);
+      calls += 1;
+      if (res.status === 403) {
+        await setStatus("no_access");
+        return;
+      }
+      wfs = res.ok ? deployWorkflows(((await res.json()) as { workflows: GhWorkflow[] }).workflows ?? [], s) : [];
+      await env.DB.prepare("UPDATE team_repos SET workflows = ?, workflows_at = ? WHERE org = ? AND repo = ?").bind(JSON.stringify(wfs), now, t.org, r.repo).run();
+    }
+    const since = new Date(r.runs_at ? r.runs_at - 2 * 3600_000 : now - DEPLOY_WEEKS * 7 * 24 * 3600_000).toISOString().slice(0, 10);
+    let complete = true;
+    for (const wf of wfs) {
+      for (let page = 1; page <= 5; page++) {
+        if (calls >= budget) {
+          complete = false;
+          break;
+        }
+        const res = await restGet(env, token, `/repos/${r.repo}/actions/workflows/${wf.id}/runs?status=success&created=%3E%3D${since}&per_page=100&page=${page}`);
+        calls += 1;
+        if (res.status === 403) {
+          await setStatus("no_access");
+          return;
+        }
+        if (!res.ok) break;
+        const runs = ((await res.json()) as { workflow_runs: GhRun[] }).workflow_runs ?? [];
+        for (const run of runs) {
+          if (!isProdRun(run, r.default_branch)) continue;
+          await env.DB.prepare("INSERT OR IGNORE INTO team_deploys (org, repo, run_id, at) VALUES (?, ?, ?, ?)")
+            .bind(t.org, r.repo, run.id, Date.parse(run.created_at))
+            .run();
+        }
+        if (runs.length < 100) break;
+      }
+      if (!complete) break;
+    }
+    if (complete) await env.DB.prepare("UPDATE team_repos SET runs_at = ? WHERE org = ? AND repo = ?").bind(now, t.org, r.repo).run();
+  }
+  await setStatus("ok");
+}
+
+// The prod deploys of the last weeks, for the page and the post.
+async function deployInfo(env: Env, org: string, now = Date.now()): Promise<DeployInfo> {
+  await ensureDeploySchema(env);
+  const state = await env.DB.prepare("SELECT status FROM team_deploy_state WHERE org = ?").bind(org.toLowerCase()).first<{ status: string }>();
+  const since = Date.parse(addWeeks(weekOf(now), -(DEPLOY_WEEKS - 1)) + "T00:00:00Z");
+  const rows = await env.DB.prepare("SELECT repo, at FROM team_deploys WHERE org = ? AND at >= ?").bind(org.toLowerCase(), since).all<{ repo: string; at: number }>();
+  const c = await env.DB.prepare(
+    "SELECT COUNT(*) AS total, SUM(CASE WHEN runs_at IS NOT NULL THEN 1 ELSE 0 END) AS scanned, SUM(CASE WHEN workflows IS NOT NULL AND workflows != '[]' THEN 1 ELSE 0 END) AS with_deploys FROM team_repos WHERE org = ?",
+  )
+    .bind(org.toLowerCase())
+    .first<{ total: number; scanned: number | null; with_deploys: number | null }>();
+  const status = state?.status === "no_access" ? "no_access" : c?.total && c.scanned === c.total ? "ok" : "pending";
+  return {
+    status,
+    weeks: deploysByWeek(rows.results),
+    repos_with_deploys: c?.with_deploys ?? 0,
+    repos_scanned: c?.scanned ?? 0,
+    repos_total: c?.total ?? 0,
+  };
+}
+
 // Each hour: update the team pages (current week, open PRs, one missing earlier week).
 export async function refreshScreens(env: Env, now = Date.now()): Promise<void> {
   const rows = await env.DB.prepare("SELECT * FROM teams").all<TeamRow>();
@@ -1022,6 +1161,11 @@ export async function refreshScreens(env: Env, now = Date.now()): Promise<void> 
       await refreshLive(env, t, 1, now);
     } catch (e) {
       console.error(`screen ${t.org}:`, e);
+    }
+    try {
+      await scanDeploys(env, t, 15, now);
+    } catch (e) {
+      console.error(`deploys ${t.org}:`, e);
     }
   }
 }

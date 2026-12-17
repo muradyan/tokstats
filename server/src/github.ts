@@ -412,3 +412,13 @@ export async function oauthUser(env: GitHubEnv, code: string, redirect: string):
   const user = (await u.json()) as { id: number; login: string };
   return { id: user.id, login: user.login };
 }
+
+// A REST GET with an installation token. GitHub sometimes answers 502/504:
+// try one more time.
+export async function restGet(env: GitHubEnv, token: string, path: string): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(`${env.GITHUB_API}${path}`, { headers: headers(env, token) });
+    if (res.status < 500 || attempt >= 1) return res;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}

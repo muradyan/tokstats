@@ -127,6 +127,23 @@ function startGitHub(): Promise<number> {
         slackPosts.push(JSON.parse(body));
         return res.end("ok");
       }
+      // GitHub Actions of the org "acme": one repo with a deploy workflow.
+      if (req.url?.startsWith("/installation/repositories") && req.headers.authorization === "Bearer inst-6") {
+        return res.end(JSON.stringify({ repositories: [{ full_name: "acme/api", default_branch: "main", pushed_at: new Date().toISOString(), archived: false }] }));
+      }
+      if (req.url?.startsWith("/repos/acme/api/actions/workflows?") && req.headers.authorization === "Bearer inst-6") {
+        return res.end(JSON.stringify({ workflows: [
+          { id: 1, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active" },
+          { id: 2, name: "CI", path: ".github/workflows/ci.yml", state: "active" },
+        ] }));
+      }
+      if (req.url?.startsWith("/repos/acme/api/actions/workflows/1/runs?") && req.headers.authorization === "Bearer inst-6") {
+        return res.end(JSON.stringify({ workflow_runs: [
+          { id: 11, head_branch: "main", event: "push", conclusion: "success", created_at: at(3) },
+          { id: 12, head_branch: "dev", event: "push", conclusion: "success", created_at: at(3) },
+          { id: 13, head_branch: "v1.2.0", event: "push", conclusion: "success", created_at: at(4) },
+        ] }));
+      }
       if (req.url === "/graphql" && JSON.parse(body).query.includes("search(")) {
         const { query, variables } = JSON.parse(body);
         if (req.headers.authorization !== "Bearer inst-6" || !String(variables.q).startsWith("org:acme ")) return res.end(JSON.stringify({ data: { search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }));
@@ -489,18 +506,23 @@ describe("tokstats.dev", () => {
 
     const ref = await api("POST", "/api/teams/acme/refresh", { weeks: 5 }, token);
     expect(ref.status).toBe(200);
-    expect(ref.body.weeks).toHaveLength(3); // 3 weeks for each request
+    expect(ref.body.weeks).toHaveLength(2); // 2 weeks for each request
     expect(ref.body.weeks).toContain(lastWeek);
-    expect(ref.body.next).toBe(3);
-    const ref2 = await api("POST", "/api/teams/acme/refresh", { weeks: 5, from: 3 }, token);
+    expect(ref.body.next).toBe(2);
+    const ref2 = await api("POST", "/api/teams/acme/refresh", { weeks: 5, from: 4 }, token);
     expect(ref2.body).toMatchObject({ next: null });
-    expect(ref2.body.weeks).toHaveLength(2);
+    expect(ref2.body.weeks).toHaveLength(1);
 
     const post = await api("POST", "/api/teams/acme/post", undefined, token);
     expect(post.status).toBe(200);
     expect(slackPosts.length).toBe(1);
     expect(slackPosts[0].blocks[0].text.text).toContain("*Merged:* 3 PRs");
     expect((await api("GET", "/api/teams/acme", undefined, token)).body.last_post_week).toBe(lastWeek);
+
+    // Deployment frequency: the hourly run reads the deploy workflows.
+    expect((await fetch(base + "/__scheduled?cron=17+*+*+*+*")).status).toBe(200);
+    const pre2 = await api("POST", "/api/teams/acme/preview", undefined, token);
+    expect(pre2.body.text).toContain("*Prod deploys:* 2");
 
     // The screen: a secret link that only the newest key opens.
     const sc = await api("POST", "/api/teams/acme/screen", undefined, token);
@@ -513,6 +535,8 @@ describe("tokstats.dev", () => {
     expect(page.headers.get("Cache-Control")).toBe("private, no-store");
     const text = await page.text();
     expect(text).toContain("acme · PRs");
+    expect(text).toContain("Prod deploys per week");
+    expect(text).toContain("2 prod deploys in 1 repos");
     expect(text).toContain("api#9");
     expect(text).toContain("4 open PRs are older than 30 days");
     expect((await fetch(local(sc.body.url) + "x")).status).toBe(404);
