@@ -35,6 +35,7 @@ import {
   addWeeks,
   checkSettings,
   computeWeek,
+  oldWeek,
   openPrs,
   slackPayload,
   slackText,
@@ -823,7 +824,8 @@ async function refreshLive(env: Env, t: TeamRow, backfill: number, now = Date.no
   await env.DB.prepare("UPDATE teams SET live = ? WHERE org = ?").bind(JSON.stringify(live), t.org).run();
   for (let i = 1; i <= 8 && backfill > 0; i++) {
     const wk = addWeeks(week, -i);
-    if (await storedWeek(env, t.org, wk)) continue;
+    const stored = await storedWeek(env, t.org, wk);
+    if (stored && !oldWeek(stored)) continue;
     backfill -= 1;
     await store(await computeWeek(gql, t.login, wk, s));
   }

@@ -563,3 +563,9 @@ export function teamHome(org: string | undefined, path: string): "page" | "redir
   if (path === "/") return "page";
   return path.toLowerCase() === `/t/${org.toLowerCase()}` ? "redirect" : null;
 }
+
+// A stored week from an older version: a person without lines added and removed
+// (the split came in v0.6.3). The hourly update computes it again from GitHub.
+export function oldWeek(w: TeamWeek): boolean {
+  return Object.values(w.by_author ?? {}).some((a) => a[3] === undefined || a[4] === undefined);
+}

@@ -8,7 +8,7 @@ import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 import { signedOutPage, teamNoAccessPage, teamScreenPage } from "../src/page";
 import type { TeamWeek } from "../src/team";
-import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, storedSettings, weekRange, addWeeks, checkSettings, prCheck, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
+import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, storedSettings, weekRange, addWeeks, checkSettings, prCheck, oldWeek, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
   const b = new Uint8Array(36);
@@ -475,5 +475,17 @@ describe("team sign-in pages", () => {
     expect(out).toContain("Signed out");
     expect(out).toContain('href="/auth/github?next=%2F"');
     expect(out).not.toContain("http-equiv");
+  });
+});
+
+describe("oldWeek", () => {
+  const week = (by_author: TeamWeek["by_author"]) => ({ by_author }) as TeamWeek;
+  it("finds a stored week without lines added and removed", () => {
+    expect(oldWeek(week({ ann: [2, 1, 30] }))).toBe(true);
+    expect(oldWeek(week({ ann: [2, 1, 30, 20, 10], bob: [1, 0] }))).toBe(true);
+  });
+  it("keeps a week in the current format, and an empty week", () => {
+    expect(oldWeek(week({ ann: [2, 1, 30, 20, 10] }))).toBe(false);
+    expect(oldWeek(week({}))).toBe(false);
   });
 });
