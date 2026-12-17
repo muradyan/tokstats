@@ -199,6 +199,10 @@ export interface PrCheck {
   human: boolean; // a review by another person before the merge
   found: string[]; // other people whose review found something
   first: number | null; // the time of the first review (AI or human), ms
+  approved: boolean; // approved by another person (not a bot, not an AI review) before the merge
+  approvers: [string, boolean][]; // people who approved before the merge: login, AI-assisted (the approval text is an AI review)
+  bot_approved: boolean; // approved by a bot before the merge
+  first_approval: number | null; // the time of the first approval (person or bot), ms
 }
 
 // The checks of a PR before `until` (the merge, or now for an open PR).
@@ -218,9 +222,18 @@ export function prCheck(pr: GhPr, s: TeamSettings, until: number): PrCheck {
     if (Number.isFinite(x) && (first === null || x < first)) first = x;
   };
   const found = new Set<string>();
+  const approvers = new Map<string, boolean>();
+  let botApproved = false;
+  let firstApproval: number | null = null;
   for (const r of pr.reviews?.nodes ?? []) {
     if (r.state === "PENDING" || !before(r.submittedAt)) continue;
     const who = lc(r.author?.login);
+    if (r.state === "APPROVED" && who && who !== author) {
+      const t = r.submittedAt ? Date.parse(r.submittedAt) : NaN;
+      if (Number.isFinite(t) && (firstApproval === null || t < firstApproval)) firstApproval = t;
+      if (isBot(r.author) || bots.has(who)) botApproved = true;
+      else approvers.set(r.author!.login, (approvers.get(r.author!.login) ?? false) || isAi(who, r.body));
+    }
     if (isAi(who, r.body)) {
       ai = true;
       seen(r.submittedAt);
@@ -238,8 +251,23 @@ export function prCheck(pr: GhPr, s: TeamSettings, until: number): PrCheck {
       seen(c.createdAt);
     }
   }
-  return { ai, human, found: [...found], first };
+  const approved = [...approvers.values()].some((viaAi) => !viaAi);
+  return { ai, human, found: [...found], first, approved, approvers: [...approvers], bot_approved: botApproved, first_approval: firstApproval };
 }
+
+// The review status of a merged PR: an AI review and an approval by another
+// person ("both", the target), only one of them, or neither ("none").
+export type ReviewStatus = "both" | "ai" | "human" | "none";
+export const STATUSES: ReviewStatus[] = ["both", "ai", "human", "none"];
+
+export function reviewStatus(c: PrCheck): ReviewStatus {
+  return c.ai && c.approved ? "both" : c.ai ? "ai" : c.approved ? "human" : "none";
+}
+
+// An approval soon after the PR opened, for a large PR: a sign of an approval
+// without a real review.
+export const QUICK_APPROVAL_MS = 5 * 60_000;
+export const LARGE_PR_LINES = 500;
 
 // ---------------------------------------------------------------- the week
 
@@ -265,6 +293,13 @@ export interface TeamWeek {
   // login: merged, checked, lines (added + removed), added, removed (lines without generated files)
   by_author: Record<string, [number, number, number?, number?, number?]>;
   found: Record<string, number>; // reviewer: PRs where the review found something
+  // Review status (see reviewStatus): counts in the order of STATUSES. Absent in
+  // weeks from an older version; the hourly update computes them again.
+  status?: [number, number, number, number];
+  by_status?: Record<string, [number, number, number, number]>; // author: the same counts
+  approvals?: Record<string, [number, number]>; // reviewer: PRs approved manually, PRs approved with an AI review
+  bot_approvals?: number; // PRs approved by a bot
+  quick_large?: number; // large PRs (LARGE_PR_LINES) approved in less than 5 minutes after they opened
 }
 
 function quantile(xs: number[], q: number): number | null {
@@ -284,12 +319,15 @@ export function summarizeWeek(week: string, prs: GhPr[], s: TeamSettings): TeamW
   const repo = new Map<string, [number, number]>();
   const byAuthor: Record<string, [number, number, number?, number?, number?]> = {};
   const found: Record<string, number> = {};
+  const byStatus: Record<string, [number, number, number, number]> = {};
+  const approvals: Record<string, [number, number]> = {};
   const hours: number[] = [];
   const waits: number[] = [];
   const lines: number[] = [];
   const w: TeamWeek = {
     week, merged: 0, opened: null, bot_prs: 0, repos: 0, people: 0, checked: 0, ai: 0, human: 0, risky: 0, risky_human: 0,
     fast_unchecked: 0, hours_median: null, hours_p90: null, wait_median: null, wait_p90: null, lines_median: null, by_repo: [], by_author: byAuthor, found,
+    status: [0, 0, 0, 0], by_status: byStatus, approvals, bot_approvals: 0, quick_large: 0,
   };
   for (const pr of prs) {
     if (!pr.mergedAt || seen.has(pr.url)) continue;
@@ -324,6 +362,14 @@ export function summarizeWeek(week: string, prs: GhPr[], s: TeamSettings): TeamW
     a[4] = (a[4] ?? 0) + size.deletions;
     if (c.first !== null) waits.push(Math.max(0, (c.first - Date.parse(pr.createdAt)) / 3600_000));
     for (const f of c.found) found[f] = (found[f] ?? 0) + 1;
+    const st = STATUSES.indexOf(reviewStatus(c));
+    w.status![st] += 1;
+    (byStatus[pr.author!.login] ??= [0, 0, 0, 0])[st] += 1;
+    for (const [login, viaAi] of c.approvers) (approvals[login] ??= [0, 0])[viaAi ? 1 : 0] += 1;
+    if (c.bot_approved) w.bot_approvals! += 1;
+    if (c.first_approval !== null && size.additions + size.deletions > LARGE_PR_LINES && c.first_approval - Date.parse(pr.createdAt) < QUICK_APPROVAL_MS) {
+      w.quick_large! += 1;
+    }
   }
   w.repos = repo.size;
   w.people = Object.keys(byAuthor).length;
@@ -440,6 +486,9 @@ export interface PersonRow {
   added: number | null; // null: a week from before the split (only the sum is known)
   removed: number | null;
   lines_per_pr: number | null;
+  status: [number, number, number, number] | null; // review status of their merged PRs (STATUSES order); null: a week without it
+  approved: [number, number]; // PRs of others that they approved: manually, with an AI review
+  found: number; // their reviews that found something
 }
 
 // Merged PRs for each person in the newest `n` weeks of `weeks` (newest
@@ -447,7 +496,8 @@ export interface PersonRow {
 // large count comes from very small PRs.
 export function people(weeks: TeamWeek[], n = 4): PersonRow[] {
   const ws = weeks.slice(0, n);
-  const logins = new Set(ws.flatMap((w) => Object.keys(w.by_author)));
+  // Authors, and also people who only reviewed (they show their approvals).
+  const logins = new Set(ws.flatMap((w) => [...Object.keys(w.by_author), ...Object.keys(w.approvals ?? {})]));
   return [...logins]
     .map((login) => {
       const counts = ws.map((w) => w.by_author[login]?.[0] ?? 0);
@@ -463,9 +513,14 @@ export function people(weeks: TeamWeek[], n = 4): PersonRow[] {
         added: known && split ? added : null,
         removed: known && split ? removed : null,
         lines_per_pr: total && known ? Math.round(lines / total) : null,
+        status: ws.every((w) => !w.by_author[login] || w.by_status)
+          ? ws.reduce((acc, w) => acc.map((x, i) => x + (w.by_status?.[login]?.[i] ?? 0)) as [number, number, number, number], [0, 0, 0, 0] as [number, number, number, number])
+          : null,
+        approved: ws.reduce((acc, w) => [acc[0] + (w.approvals?.[login]?.[0] ?? 0), acc[1] + (w.approvals?.[login]?.[1] ?? 0)] as [number, number], [0, 0] as [number, number]),
+        found: ws.reduce((x, w) => x + (w.found[login] ?? 0), 0),
       };
     })
-    .sort((x, y) => y.total - x.total || y.weeks[0] - x.weeks[0] || x.login.localeCompare(y.login));
+    .sort((x, y) => y.total - x.total || y.weeks[0] - x.weeks[0] || y.approved[0] + y.approved[1] - (x.approved[0] + x.approved[1]) || x.login.localeCompare(y.login));
 }
 
 // "+300 −50 lines (50 per PR)", or "350 lines (50 per PR)" before the split.
@@ -529,7 +584,13 @@ export function slackText(
       `*Reviewed before the merge:* ${pct(w.checked, w.merged)}% (AI review ${pct(w.ai, w.merged)}%, human review ${pct(w.human, w.merged)}%)` +
       (p ? ` · the week before ${pct(p.checked, p.merged)}%` : "") +
       ` · merged in less than 10 minutes with no review: ${w.fast_unchecked}` +
-      (w.risky ? ` · risky PRs (${s.risky.join(", ")}) with a human review: ${w.risky_human} of ${w.risky}` : ""),
+      (w.risky ? ` · risky PRs (${s.risky.join(", ")}) with a human review: ${w.risky_human} of ${w.risky}` : "") +
+      (w.status && w.merged
+        ? `\n*Review status:* AI review + approval ${pct(w.status[0], w.merged)}%` +
+          (p?.status && p.merged ? ` (the week before ${pct(p.status[0], p.merged)}%)` : "") +
+          ` · AI review only ${pct(w.status[1], w.merged)}% · approval only ${pct(w.status[2], w.merged)}% · no review ${pct(w.status[3], w.merged)}%` +
+          (w.quick_large ? ` · large PRs (more than ${LARGE_PR_LINES} lines) approved less than 5 minutes after they opened: ${w.quick_large}` : "")
+        : ""),
   );
   if (deploys && deploys.status !== "no_access" && deploys.repos_with_deploys) {
     const d = deploys.weeks[w.week]?.deploys ?? 0;
@@ -544,6 +605,15 @@ export function slackText(
     out.push(
       `*Merged PRs by person, last ${four.length} week${four.length === 1 ? "" : "s"}* (total: ${four.map((x) => weekRange(x.week)).join(" · ")} · lines added and removed):\n` +
         ppl.map((x) => `• ${esc(x.login)}: *${x.total}*: ${x.weeks.join(" · ")}${linesText(x)}`).join("\n"),
+    );
+  }
+  const approvers = ppl.length ? people(four).filter((x) => x.approved[0] + x.approved[1] > 0) : [];
+  if (approvers.length) {
+    approvers.sort((x, y) => y.approved[0] + y.approved[1] - (x.approved[0] + x.approved[1]) || x.login.localeCompare(y.login));
+    out.push(
+      `*PRs of others approved, last ${four.length} week${four.length === 1 ? "" : "s"}* (manually · with an AI review):\n` +
+        approvers.slice(0, 15).map((x) => `• ${esc(x.login)}: ${x.approved[0]} · ${x.approved[1]}`).join("\n") +
+        (four.some((x) => x.bot_approvals) ? `\n(and ${four.reduce((n, x) => n + (x.bot_approvals ?? 0), 0)} PRs approved by bots)` : ""),
     );
   }
   const repos = activeRepos(w, p).slice(0, 8);
@@ -584,9 +654,10 @@ export function teamHome(org: string | undefined, path: string): "page" | "redir
 }
 
 // A stored week from an older version: a person without lines added and removed
-// (the split came in v0.6.3). The hourly update computes it again from GitHub.
+// (v0.6.3), or no review status and approvals. The hourly update
+// computes it again from GitHub.
 export function oldWeek(w: TeamWeek): boolean {
-  return Object.values(w.by_author ?? {}).some((a) => a[3] === undefined || a[4] === undefined);
+  return !w.by_status || !w.approvals || Object.values(w.by_author ?? {}).some((a) => a[3] === undefined || a[4] === undefined);
 }
 
 // ---------------------------------------------------------------- deployment frequency (DORA)

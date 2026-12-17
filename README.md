@@ -280,6 +280,21 @@ over week:
   merge (AI or human), merges in less than 10 minutes with no review, risky
   PRs (database, auth, infrastructure; `--risky` changes them) with a human
   review, and thanks for reviews that found something.
+- **Review status** of each merged PR, on the page (each week, and for each
+  person) and in the post. Each PR has one status:
+  - *AI review + approval* (the target): an AI review, and an approval by
+    another person.
+  - *AI review only*.
+  - *Approval only*: an approval by another person, and no AI review.
+  - *No review*: neither. A review comment without an approval counts here.
+
+  The post also counts large PRs (more than 500 lines) with an approval less
+  than 5 minutes after they opened.
+- **Approvals for each person:** the PRs of others that each person approved
+  before the merge, one for each PR. *Manual*, or *with an AI review* when the
+  text of the approval is an AI review (it matches `--ai-marker`). An approval
+  with an AI review does not count as a human approval in the review status.
+  Approvals by bots count apart.
 
 An AI review is a review or comment by a bot in `--ai-bot` (default: `claude`,
 `coderabbitai`, Copilot), or a comment whose first line matches `--ai-marker`

@@ -5,6 +5,10 @@ import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
 import { DeployInfo, TeamSettings, TeamWeek, Waiting, activeRepos, compact, dur, people, weekRange } from "./team";
 
+// Review status colors (STATUSES order): validated as a categorical set for light
+// and dark (dataviz validator); "none" is the neutral gray.
+const STATUS_LABELS = ["AI review + approval", "AI review only", "approval only", "no review"];
+
 const REPO = "https://github.com/muradyan/tokstats";
 
 const CSS = `
@@ -47,7 +51,7 @@ body.screen .tiles{margin:0;gap:1.2vw;grid-template-columns:repeat(4,1fr)}
 body.screen .tile{padding:1.1vh 1vw}
 body.screen .tile .big{font-size:clamp(24px,2.8vw,64px)}
 body.screen .tile .sub{font-size:.9em}
-body.screen .grid{flex:1;min-height:0;display:grid;grid-template-columns:1.25fr 1.45fr 1fr .9fr;gap:1.5vw}
+body.screen .grid{flex:1;min-height:0;display:grid;grid-template-columns:1.15fr 1.95fr .85fr .8fr;gap:1.4vw}
 body.screen .grid>section{min-height:0;overflow:hidden}
 body.screen h2{font-size:1.15em;margin:0 0 .8vh}
 body.screen table{font-size:1em}
@@ -90,6 +94,15 @@ body.screen table.heat td.tot{font-weight:700;padding-left:.8vw}
 body.screen table.heat td.name{max-width:10.5em}
 body.screen table.heat td.hl{font-size:.78em;line-height:1.15;white-space:nowrap}
 body.screen .add{color:var(--fg)}body.screen .rem{color:var(--muted)}
+body.screen{--st0:#b84c22;--st1:#257de0;--st2:#00b894;--st3:var(--gray)}
+@media (prefers-color-scheme:dark){body.screen{--st0:#e76624;--st1:#338ced;--st2:#00a888}}
+body.screen .key.st0{background:var(--st0)}body.screen .key.st1{background:var(--st1)}body.screen .key.st2{background:var(--st2)}body.screen .key.st3{background:var(--st3)}
+body.screen .scol{width:min(24px,60%);height:100%;display:flex;flex-direction:column-reverse;gap:2px;position:relative}
+body.screen .scol i{display:block;min-height:0}body.screen .scol i:last-child{border-radius:4px 4px 0 0}
+body.screen .scol.now{opacity:.55}
+body.screen .sbar{display:flex;gap:2px;height:.85em;width:5em}
+body.screen .sbar i{display:block;min-width:0}body.screen .sbar i:first-child{border-radius:3px 0 0 3px}body.screen .sbar i:last-child{border-radius:0 3px 3px 0}
+body.screen table.heat td.rs{padding-left:.8vw}
 @media (max-width:900px){body.screen{height:auto;overflow:auto}body.screen main{height:auto}body.screen .tiles{grid-template-columns:repeat(2,1fr)}body.screen .grid{grid-template-columns:1fr}}
 `;
 
@@ -156,7 +169,7 @@ export function privacyPage(): string {
 <h2>The GitHub App</h2>
 <p>The tokstats.dev GitHub App can read pull requests, GitHub Actions runs and the members of an organization. It cannot read code or change anything. When an account or organization installs it, the server uses it for two things:</p>
 <ul><li>The PRs that users of tokstats upload: the state, the author, the merge date, the size and the layers. The server reads the file paths to find the layers, but it does not keep them.</li>
-<li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs, review counts and lines of each login, and the merged PRs of each repository), the open PRs that wait for a review (link, repository, age and the requested reviewers), and the Slack webhook URL (encrypted). For the prod deploys, it keeps the repository names, their deploy workflows, and the ID and time of each successful prod run. It reads review comments only to find AI reviews, and does not keep them. It never keeps PR titles, descriptions, comments, file paths or code. The database is Cloudflare D1 in Eastern Europe. The member list tells the server who is an admin.</li></ul>
+<li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs, review counts, review status and lines of each login, the PRs of others that each login approved, and the merged PRs of each repository), the open PRs that wait for a review (link, repository, age and the requested reviewers), and the Slack webhook URL (encrypted). For the prod deploys, it keeps the repository names, their deploy workflows, and the ID and time of each successful prod run. It reads review comments only to find AI reviews, and does not keep them. It never keeps PR titles, descriptions, comments, file paths or code. The database is Cloudflare D1 in Eastern Europe. The member list tells the server who is an admin.</li></ul>
 <p>The team page (<code>/t/ORG</code>) asks you to sign in with GitHub, and shows only to members of the organization. The server uses the GitHub sign-in one time to learn your login, and does not keep the GitHub token. A cookie keeps you signed in for 30 days; <a href="/auth/logout">sign out</a> deletes it.</p>
 <p>Uninstall the App on GitHub at any time. <code>tokstats team remove ORG</code> deletes the data of a team.</p>
 <h2>Contact</h2>
@@ -362,6 +375,18 @@ export function teamScreenPage(
     })
     .join("");
   const axis = `<div class="cx">${trend.map((w) => `<div>${label(w)}</div>`).join("")}</div>`;
+  // Review status of the merged PRs, each week as 100%: "AI review + approval" at the bottom.
+  const statusCols = trend
+    .map((w) => {
+      const when = w.week === now.week ? "This week so far" : weekRange(w.week);
+      if (!w.status) return `<div class="cc" title="${esc(`${when}: not computed yet (the hourly update adds it)`)}"></div>`;
+      const n = w.status.reduce((x, y) => x + y, 0);
+      const tip = `${when}: ${n} merged · ${w.status.map((v, i) => `${STATUS_LABELS[i]} ${v}${n ? ` (${Math.round((100 * v) / n)}%)` : ""}`).join(" · ")}`;
+      const segs = w.status.map((v, i) => (v ? `<i style="flex:${v};background:var(--st${i})"></i>` : "")).join("");
+      return `<div class="cc" title="${esc(tip)}"><div class="scol${w.week === now.week ? " now" : ""}">${segs}<span class="cv">${n ? `${Math.round((100 * w.status[0]) / n)}%` : ""}</span></div></div>`;
+    })
+    .join("");
+  const statusLegend = `<div class="legend">${STATUS_LABELS.map((l, i) => `<span><span class="key st${i}"></span>${l}</span>`).join("")}</div>`;
   // Prod deploys per week (DORA deployment frequency), from the deploy workflows.
   let deploySection = "";
   if (deploys?.status === "no_access") {
@@ -379,7 +404,7 @@ export function teamScreenPage(
     const note = deploys.status === "pending"
       ? `first read: ${fmtN(deploys.repos_scanned)} of ${fmtN(deploys.repos_total)} repos so far`
       : `successful prod runs of the deploy workflows in ${fmtN(deploys.repos_with_deploys)} repos`;
-    deploySection = `<div><h2>Prod deploys per week</h2><div class="legend"><span>${note}</span></div><div class="cols-chart" style="height:11vh">${depCols}</div>${axis}</div>`;
+    deploySection = `<div><h2>Prod deploys per week</h2><div class="legend"><span>${note}</span></div><div class="cols-chart" style="height:6vh">${depCols}</div>${axis}</div>`;
   }
   // Merged PRs by person: 4 weeks, the oldest first in the mini columns.
   const four = [now, ...full].slice(0, 4);
@@ -396,10 +421,15 @@ export function teamScreenPage(
         .join("");
       const lines = x.added !== null && x.removed !== null ? `${fmtN(x.added)} lines added and ${fmtN(x.removed)} removed` : `${x.lines === null ? "?" : fmtN(x.lines)} lines changed`;
       const tip = `${x.login}: ${x.total} merged PRs, ${lines} in ${four.length} weeks, ${x.lines_per_pr ?? "?"} lines per PR`;
-      return `<tr title="${esc(tip)}"><td class="name">${esc(x.login)}</td>${cells}<td class="n tot">${fmtN(x.total)}</td><td class="n hl">${x.added !== null && x.removed !== null ? `<span class="add">+${compact(x.added)}</span> <span class="rem">−${compact(x.removed)}</span>` : x.lines === null ? "–" : compact(x.lines)}</td></tr>`;
+      const st = x.status;
+      const stTip = st && x.total ? ` Review status: ${st.map((v, i) => `${STATUS_LABELS[i]} ${v}`).join(", ")}.` : "";
+      const apTip = ` Approved ${x.approved[0]} PRs of others manually and ${x.approved[1]} with an AI review${x.found ? `; ${x.found} reviews found something` : ""}.`;
+      const bar = st && x.total ? `<div class="sbar">${st.map((v, i) => (v ? `<i style="flex:${v};background:var(--st${i})"></i>` : "")).join("")}</div>` : x.total ? "–" : "";
+      const ap = x.approved[0] + x.approved[1] ? `${fmtN(x.approved[0])} <span class="rem">· ${fmtN(x.approved[1])}</span>` : "·";
+      return `<tr title="${esc(tip + "." + stTip + apTip)}"><td class="name">${esc(x.login)}</td>${cells}<td class="n tot">${x.total ? fmtN(x.total) : "·"}</td><td class="n hl">${x.added !== null && x.removed !== null ? `<span class="add">+${compact(x.added)}</span> <span class="rem">−${compact(x.removed)}</span>` : x.lines === null ? "–" : compact(x.lines)}</td><td class="rs">${bar}</td><td class="n hl">${ap}</td></tr>`;
     })
     .join("");
-  const heatHead = `<tr><th>Person</th>${order.map((w) => `<th class="n wk">${label(w)}</th>`).join("")}<th class="n">Total</th><th class="n">Lines</th></tr>`;
+  const heatHead = `<tr><th>Person</th>${order.map((w) => `<th class="n wk">${label(w)}</th>`).join("")}<th class="n">Total</th><th class="n">Lines</th><th class="wk">Review</th><th class="n wk">Approved<br>manual · AI</th></tr>`;
   const repos = activeRepos(now, last).slice(0, 12);
   const maxR = Math.max(1, ...repos.map((x) => Math.max(x.now, x.prev)));
   const repoRows = repos
@@ -421,12 +451,14 @@ export function teamScreenPage(
 <div class="tiles">${tiles.join("")}</div>
 <div class="grid">
 <section class="stack"><div><h2>PRs per week</h2><div class="legend"><span><span class="key s1"></span>opened</span><span><span class="key s2"></span>merged</span><span>(this week: so far)</span></div>
-<div class="cols-chart" style="height:${deploySection ? 17 : 24}vh">${flowCols}</div>${axis}</div>
+<div class="cols-chart" style="height:${deploySection ? 11 : 14}vh">${flowCols}</div>${axis}</div>
+<div><h2>Review status of merged PRs</h2>${statusLegend}
+<div class="cols-chart" style="height:${deploySection ? 9 : 12}vh">${statusCols}</div>${axis}</div>
 <div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
-<div class="cols-chart" style="height:${deploySection ? 11 : 16}vh">${waitCols}</div>${axis}</div>
+<div class="cols-chart" style="height:${deploySection ? 6 : 9}vh">${waitCols}</div>${axis}</div>
 ${deploySection}
 <p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
-<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table><p class="note">PRs count for their author. Lines: added and removed, without generated files; a changed line counts as one of each.</p>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table><p class="note">PRs count for their author. Lines: added and removed, without generated files; a changed line counts as one of each. Review: the review status of their merged PRs. Approved: PRs of others that they approved, manually or with an AI review.</p>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Waiting for a review</h2>${waitRows ? `<div class="legend"><span>open PRs from the last 30 days with no review, oldest first</span></div><div class="hrows">${waitRows}</div>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note" style="margin-top:1vh">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
 </div>`;

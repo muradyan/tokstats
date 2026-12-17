@@ -8,7 +8,7 @@ import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 import { signedOutPage, teamNoAccessPage, teamScreenPage } from "../src/page";
 import type { TeamWeek } from "../src/team";
-import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, deployWorkflows, deploysByWeek, isProdRun, storedSettings, weekRange, addWeeks, checkSettings, prCheck, oldWeek, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
+import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, deployWorkflows, deploysByWeek, isProdRun, storedSettings, weekRange, addWeeks, checkSettings, prCheck, oldWeek, people, reviewStatus, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
   const b = new Uint8Array(36);
@@ -321,7 +321,7 @@ describe("teams", () => {
   it("counts AI reviews by marker or bot, and human reviews before the merge only", () => {
     const merged = Date.parse("2026-12-08T10:00:00Z");
     const marker = teamPr(1, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:30:00Z", body: "## AI review (independent agent)\nok" }] } });
-    expect(prCheck(marker, s, merged)).toEqual({ ai: true, human: false, found: [], first: Date.parse("2026-12-08T09:30:00Z") });
+    expect(prCheck(marker, s, merged)).toEqual({ ai: true, human: false, found: [], first: Date.parse("2026-12-08T09:30:00Z"), approved: false, approvers: [], bot_approved: false, first_approval: null });
     const late = teamPr(2, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T11:00:00Z", body: "AI review: fine" }] } });
     expect(prCheck(late, s, merged).ai).toBe(false);
     const bot = teamPr(3, { reviews: { nodes: [{ author: { login: "coderabbitai", __typename: "Bot" }, state: "COMMENTED", submittedAt: "2026-12-08T09:10:00Z", body: "Walkthrough" }] } });
@@ -335,7 +335,7 @@ describe("teams", () => {
       ] },
     });
     // the first review: bob at 09:20 (the author's own comment at 09:10 does not count)
-    expect(prCheck(human, s, merged)).toEqual({ ai: false, human: true, found: ["bob"], first: Date.parse("2026-12-08T09:20:00Z") });
+    expect(prCheck(human, s, merged)).toEqual({ ai: false, human: true, found: ["bob"], first: Date.parse("2026-12-08T09:20:00Z"), approved: true, approvers: [["cid", false]], bot_approved: false, first_approval: Date.parse("2026-12-08T09:40:00Z") });
   });
 
   it("sums a week, and writes the flow week over week in the post", () => {
@@ -485,8 +485,11 @@ describe("oldWeek", () => {
     expect(oldWeek(week({ ann: [2, 1, 30, 20, 10], bob: [1, 0] }))).toBe(true);
   });
   it("keeps a week in the current format, and an empty week", () => {
-    expect(oldWeek(week({ ann: [2, 1, 30, 20, 10] }))).toBe(false);
-    expect(oldWeek(week({}))).toBe(false);
+    const cur = (by_author: TeamWeek["by_author"]) => ({ by_author, by_status: {}, approvals: {} }) as unknown as TeamWeek;
+    expect(oldWeek(cur({ ann: [2, 1, 30, 20, 10] }))).toBe(false);
+    expect(oldWeek(cur({}))).toBe(false);
+    // a week from before the review status
+    expect(oldWeek(week({ ann: [2, 1, 30, 20, 10] }))).toBe(true);
   });
 });
 
@@ -542,5 +545,62 @@ describe("deployment frequency", () => {
     const noAccess = teamScreenPage("acme", s, w, [w], live, null, { status: "no_access", weeks: {}, repos_with_deploys: 0, repos_scanned: 0, repos_total: 0 });
     expect(noAccess).toContain('needs the permission "Actions: read"');
     expect(teamScreenPage("acme", s, w, [w], live)).not.toContain("Prod deploys");
+  });
+});
+
+describe("review status and approvals", () => {
+  const s = DEFAULT_SETTINGS;
+  const merged = Date.parse("2026-12-08T10:00:00Z");
+  const appr = (login: string, at: string, body = "", typename = "User") => ({ author: { login, __typename: typename }, state: "APPROVED", submittedAt: at, body, comments: { totalCount: 0 } });
+  const aiNote = { author: { login: "ann" }, createdAt: "2026-12-08T09:05:00Z", body: "AI review: 2 findings" };
+  it("gives each merged PR one status", () => {
+    const both = teamPr(1, { comments: { nodes: [aiNote] }, reviews: { nodes: [appr("bob", "2026-12-08T09:30:00Z")] } });
+    const aiOnly = teamPr(2, { comments: { nodes: [aiNote] } });
+    const humanOnly = teamPr(3, { reviews: { nodes: [appr("bob", "2026-12-08T09:30:00Z")] } });
+    const none = teamPr(4, { reviews: { nodes: [{ author: { login: "bob" }, state: "COMMENTED", submittedAt: "2026-12-08T09:30:00Z", body: "hm" }] } });
+    expect([both, aiOnly, humanOnly, none].map((pr) => reviewStatus(prCheck(pr, s, merged)))).toEqual(["both", "ai", "human", "none"]);
+  });
+  it("counts approvals once for each reviewer: manual, with an AI review, or by a bot", () => {
+    const pr = teamPr(1, { reviews: { nodes: [
+      appr("bob", "2026-12-08T09:30:00Z"),
+      appr("bob", "2026-12-08T09:40:00Z"), // again after a push: one approval
+      appr("cid", "2026-12-08T09:35:00Z", "AI review: no findings"), // an AI review that cid posted
+      appr("claude", "2026-12-08T09:20:00Z", "LGTM", "Bot"),
+      appr("ann", "2026-12-08T09:50:00Z"), // the author cannot approve
+      appr("dan", "2026-12-08T11:00:00Z"), // after the merge
+    ] } });
+    const c = prCheck(pr, s, merged);
+    expect(c.approvers).toEqual([["bob", false], ["cid", true]]);
+    expect(c.bot_approved).toBe(true);
+    expect(c.approved).toBe(true);
+    expect(reviewStatus(c)).toBe("both");
+    // only an approval with an AI review: not an approval by a person
+    const onlyAi = prCheck(teamPr(2, { reviews: { nodes: [appr("cid", "2026-12-08T09:35:00Z", "AI review: ok")] } }), s, merged);
+    expect(onlyAi.approved).toBe(false);
+    expect(reviewStatus(onlyAi)).toBe("ai");
+  });
+  it("sums status, approvals and quick approvals of large PRs for the week", () => {
+    const big = { nodes: [{ path: "src/a.ts", additions: 450, deletions: 100 }] };
+    const prs = [
+      teamPr(1, { createdAt: "2026-12-08T09:00:00Z", additions: 450, deletions: 100, files: big, reviews: { nodes: [appr("bob", "2026-12-08T09:02:00Z")] } }),
+      teamPr(2, { mergedAt: "2026-12-08T10:00:00Z", comments: { nodes: [aiNote] }, reviews: { nodes: [appr("cid", "2026-12-08T09:35:00Z", "AI review: ok")] } }),
+      teamPr(3, {}),
+    ];
+    const w = summarizeWeek("2026-12-07", prs, s);
+    expect(w.status).toEqual([0, 1, 1, 1]);
+    expect(w.by_status).toEqual({ ann: [0, 1, 1, 1] });
+    expect(w.approvals).toEqual({ bob: [1, 0], cid: [0, 1] });
+    expect(w.quick_large).toBe(1);
+    const row = people([w]);
+    expect(row.map((x) => [x.login, x.total, x.status, x.approved])).toEqual([
+      ["ann", 3, [0, 1, 1, 1], [0, 0]],
+      ["bob", 0, [0, 0, 0, 0], [1, 0]],
+      ["cid", 0, [0, 0, 0, 0], [0, 1]],
+    ]);
+    const post = slackText("acme", w, [], { list: [], stale: 0 }, s).join("\n");
+    expect(post).toContain("*Review status:* AI review + approval 0% · AI review only 33% · approval only 33% · no review 33%");
+    expect(post).toContain("approved less than 5 minutes after they opened: 1");
+    expect(post).toContain("• bob: 1 · 0");
+    expect(post).toContain("• cid: 0 · 1");
   });
 });
