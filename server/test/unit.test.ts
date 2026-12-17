@@ -410,11 +410,10 @@ describe("teams", () => {
     expect(html).toContain('title="7–13 Dec: 12 opened, 10 merged"');
     expect(html).toContain('title="This week so far: 7 opened, 3 merged"');
     expect(html).toContain("7–13<br>Dec");
-    expect(html).toContain('<div class="hname">ann</div>');
-    // ann: 2 this week, 4 the week before -> total 6
-    expect(html).toContain("<b>6</b> <span class=\"m\">· 2</span>");
-    expect(html).toContain("ann: 6 merged PRs in 2 weeks (this week: 2, 7–13 Dec: 4)");
-    expect(html).toContain('<div class="hname">&lt;eve&gt;</div>');
+    // ann: 4 the week before, 2 this week -> total 6, in a heat table
+    expect(html).toMatch(/<td class="name">ann<\/td><td class="n hc"[^>]*>4<\/td><td class="n hc cur"[^>]*>2<\/td><td class="n tot">6<\/td>/);
+    expect(html).toContain("ann: 6 merged PRs in 2 weeks");
+    expect(html).toContain('<td class="name">&lt;eve&gt;</td>');
     expect(html).toContain("<b>2</b> <span class=\"m\">days</span>");
     expect(html).toContain("waits for &lt;cid&gt;");
     expect(html).not.toContain("Reviews this week");

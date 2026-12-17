@@ -47,7 +47,7 @@ body.screen .tiles{margin:0;gap:1.2vw;grid-template-columns:repeat(4,1fr)}
 body.screen .tile{padding:1.1vh 1vw}
 body.screen .tile .big{font-size:clamp(24px,2.8vw,64px)}
 body.screen .tile .sub{font-size:.9em}
-body.screen .grid{flex:1;min-height:0;display:grid;grid-template-columns:1.35fr 1.15fr 1.1fr .9fr;gap:1.5vw}
+body.screen .grid{flex:1;min-height:0;display:grid;grid-template-columns:1.25fr 1.45fr 1fr .9fr;gap:1.5vw}
 body.screen .grid>section{min-height:0;overflow:hidden}
 body.screen h2{font-size:1.15em;margin:0 0 .8vh}
 body.screen table{font-size:1em}
@@ -81,9 +81,13 @@ body.screen .hval .m,body.screen .hl{color:var(--muted)}
 body.screen .hl{font-size:.8em;text-align:right;font-variant-numeric:tabular-nums}
 body.screen section h2+.legend{margin-top:-.3vh}
 body.screen .stack{display:flex;flex-direction:column;gap:1.4vh}
-body.screen .mini{display:flex;align-items:flex-end;gap:2px;height:1.6em;border-bottom:1px solid var(--line)}
-body.screen .mc{flex:1;max-width:1.4em;border-radius:3px 3px 0 0}
-body.screen .mc.s1{background:var(--gray)}body.screen .mc.s2{background:var(--accent);opacity:.8}
+body.screen table.heat{border-collapse:separate;border-spacing:2px}
+body.screen table.heat th,body.screen table.heat td{border-bottom:0;padding:.6vh .45vw}
+body.screen table.heat th.wk{font-size:.75em;line-height:1.2;font-weight:600}
+body.screen table.heat td.hc{border-radius:4px;min-width:2.4em}
+body.screen table.heat td.hc.cur{box-shadow:inset 0 0 0 1px var(--accent)}
+body.screen table.heat td.tot{font-weight:700;padding-left:.8vw}
+body.screen table.heat td.name{max-width:10.5em}
 @media (max-width:900px){body.screen{height:auto;overflow:auto}body.screen main{height:auto}body.screen .tiles{grid-template-columns:repeat(2,1fr)}body.screen .grid{grid-template-columns:1fr}}
 `;
 
@@ -358,20 +362,21 @@ export function teamScreenPage(
   // Merged PRs by person: 4 weeks, the oldest first in the mini columns.
   const four = [now, ...full].slice(0, 4);
   const ppl = people(four).slice(0, 12);
-  // Each row has its own scale: the columns show the trend of one person, the
-  // numbers show the size.
+  // A heat table: one cell for each week with the number; the color grows
+  // with the number (one scale for all cells).
+  const maxP = Math.max(1, ...ppl.flatMap((x) => x.weeks));
+  const heat = (n: number) => (n ? Math.round(10 + (55 * n) / maxP) : 0);
+  const order = [...four].reverse(); // oldest first, this week last
   const pplRows = ppl
     .map((x) => {
-      const maxP = Math.max(1, ...x.weeks);
-      const tip = `${x.login}: ${x.total} merged PRs in ${four.length} weeks (` +
-        four.map((w, i) => `${w.week === now.week ? "this week" : weekRange(w.week)}: ${x.weeks[i]}`).join(", ") + `), ${x.lines_per_pr ?? "?"} lines per PR`;
-      const cols = [...x.weeks].reverse()
-        .map((n, i) => `<div class="mc${i === x.weeks.length - 1 ? " s2" : " s1"}" style="height:${n ? Math.max(6, (100 * n) / maxP) : 0}%"></div>`)
+      const cells = [...x.weeks].reverse()
+        .map((n, i) => `<td class="n hc${i === order.length - 1 ? " cur" : ""}" style="background:color-mix(in srgb,var(--accent) ${heat(n)}%,transparent)">${n ? fmtN(n) : "·"}</td>`)
         .join("");
-      return `<div class="hrow l4" title="${esc(tip)}"><div class="hname">${esc(x.login)}</div><div class="mini">${cols}</div>` +
-        `<div class="hval"><b>${fmtN(x.total)}</b> <span class="m">· ${fmtN(x.weeks[0])}</span></div><div class="hl">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</div></div>`;
+      const tip = `${x.login}: ${x.total} merged PRs in ${four.length} weeks, ${x.lines_per_pr ?? "?"} lines per PR`;
+      return `<tr title="${esc(tip)}"><td class="name">${esc(x.login)}</td>${cells}<td class="n tot">${fmtN(x.total)}</td></tr>`;
     })
     .join("");
+  const heatHead = `<tr><th>Person</th>${order.map((w) => `<th class="n wk">${label(w)}</th>`).join("")}<th class="n">Total</th></tr>`;
   const repos = activeRepos(now, last).slice(0, 12);
   const maxR = Math.max(1, ...repos.map((x) => Math.max(x.now, x.prev)));
   const repoRows = repos
@@ -397,7 +402,7 @@ export function teamScreenPage(
 <div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
 <div class="cols-chart" style="height:16vh">${waitCols}</div>${axis}</div>
 <p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
-<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<div class="legend"><span><span class="key s1"></span>${four.length > 1 ? `${esc(weekRange(four[four.length - 1].week))} to ${esc(weekRange(four[1].week))}` : ""}</span><span><span class="key s2"></span>this week</span><span>columns: the trend of each person · number: <b>total</b> · this week</span><span style="margin-left:auto">lines per PR →</span></div><div class="hrows">${pplRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Waiting for a review</h2>${waitRows ? `<div class="legend"><span>open PRs from the last 30 days with no review, oldest first</span></div><div class="hrows">${waitRows}</div>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note" style="margin-top:1vh">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
 </div>`;
