@@ -328,6 +328,8 @@ def _print_team(t: Dict[str, Any]) -> None:
           % (", ".join(s.get("ai_bots") or []) or "no bots", s.get("ai_marker")))
     print("  risky PRs (a human review counts): %s" % ", ".join(s.get("risky") or []))
     print("  last post: %s" % ("the week of %s" % t["last_post_week"] if t.get("last_post_week") else "none yet"))
+    print("  screen link: %s" % ("on (`tokstats team screen %s --off` stops it)" % t["org"] if t.get("screen")
+                                 else "off (`tokstats team screen %s` makes one)" % t["org"]))
     if t.get("last_error"):
         print("  last error: %s" % t["last_error"])
 
@@ -355,6 +357,19 @@ def cmd_team(args) -> int:
             print("%s has no team setup. An admin of %s runs `tokstats team setup %s`." % (org, org, org))
             return 1
         _print_team(t)
+        return 0
+    if args.action == "screen":
+        if args.off:
+            server.team_screen(org, off=True)
+            print("The screen link of %s stopped." % org)
+            return 0
+        print("Reading the PRs of %s on GitHub..." % org, file=sys.stderr)
+        res = server.team_screen(org)
+        print(res["url"])
+        print()
+        print("Anyone with this link can see the page, so use it only on the office screen. "
+              "The page refreshes itself, and the server updates the data every hour. "
+              "Run the command again for a new link (the old link stops), or add --off to stop it.")
         return 0
     if args.action == "remove":
         if not args.yes and not _confirm("Stop the weekly post of %s and delete its data on tokstats.dev?" % org):
@@ -672,8 +687,9 @@ def build_parser() -> argparse.ArgumentParser:
     cs.set_defaults(func=cmd_case)
 
     tm = sub.add_parser("team", help="a weekly Slack post about the PRs of your GitHub organization (for its admins)")
-    tm.add_argument("action", choices=["setup", "show", "preview", "post", "remove"],
-                    help="setup ORG (again to change it); show ORG; preview ORG (no post); post ORG (now); remove ORG")
+    tm.add_argument("action", choices=["setup", "show", "preview", "post", "screen", "remove"],
+                    help="setup ORG (again to change it); show ORG; preview ORG (no post); post ORG (now); "
+                         "screen ORG (a secret link to the team page, for an office screen); remove ORG")
     tm.add_argument("org", nargs="?", metavar="ORG")
     tm.add_argument("--channel", help="setup: a label for the channel, for example '#tech'")
     tm.add_argument("--hour", type=int, help="setup: the hour (UTC) of the Monday post (default 8)")
@@ -684,6 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="setup: a layer that needs a human review (repeat it; default database, auth, infrastructure)")
     tm.add_argument("--new-webhook", action="store_true", help="setup: ask for a new Slack webhook URL")
     tm.add_argument("--yes", action="store_true", help="post, remove: no question")
+    tm.add_argument("--off", action="store_true", help="screen: stop the screen link")
     tm.set_defaults(func=cmd_team)
 
     ul = sub.add_parser("unlink", help="remove the link of this host to tokstats.dev")

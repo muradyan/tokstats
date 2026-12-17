@@ -3,6 +3,7 @@
 import { esc, fmtN, renderCard, shortTokens } from "./card";
 import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
+import { TeamSettings, TeamWeek, Waiting, dayName, dur, median, pct as pctN, recognition } from "./team";
 
 const REPO = "https://github.com/muradyan/tokstats";
 
@@ -29,19 +30,29 @@ td.n,th.n{text-align:right}
 .case dt{font-weight:600;margin-top:10px}.case dd{margin:2px 0 0}.case dd p{margin:4px 0}
 .bar{height:10px;border-radius:3px;background:var(--accent);min-width:2px}
 footer{margin-top:48px;color:var(--muted);font-size:13px}
+main.wide{max-width:1280px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0}
+.tile{border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.tile .big{font-size:44px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+.tile .big.accent{color:var(--accent)}
+.tile .what{font-weight:600}.tile .sub{color:var(--muted);font-size:14px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:28px}
+ul.plain{list-style:none;padding:0;margin:0}ul.plain li{padding:5px 0;border-bottom:1px solid var(--line)}
 `;
 
-function layout(title: string, body: string, opts: { description?: string; image?: string } = {}): string {
+function layout(title: string, body: string, opts: { description?: string; image?: string; refresh?: number; wide?: boolean; noindex?: boolean } = {}): string {
   const meta = [
     `<meta name="description" content="${esc(opts.description ?? "Your AI coding record: merged PRs verified on GitHub, and your Claude Code usage from all hosts and accounts.")}">`,
     `<meta property="og:title" content="${esc(title)}">`,
   ];
   if (opts.image) meta.push(`<meta property="og:image" content="${esc(opts.image)}">`);
+  if (opts.refresh) meta.push(`<meta http-equiv="refresh" content="${opts.refresh}">`);
+  if (opts.noindex) meta.push(`<meta name="robots" content="noindex,nofollow">`);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>${meta.join("")}
 <style>${CSS}</style></head>
-<body><main>${body}
+<body><main${opts.wide ? ` class="wide"` : ""}>${body}
 <footer><a href="/">tokstats.dev</a> · <a href="${REPO}">source on GitHub</a> · <a href="/privacy">privacy</a></footer>
 </main></body></html>`;
 }
@@ -220,4 +231,69 @@ ${p.models.slice(0, 8).map(([m, n]) => `<tr><td><code>${esc(m)}</code></td><td c
 <p class="lead">Tokens are counted once per API response. A "~" marks an estimate for old days that only Claude Code's stats cache still knows.</p>`,
     { description: `${p.login}: ${fmtN(o.merged_prs_verified)} merged PRs verified on GitHub, ${fmtN(a.active_days)} active days.`, image: card },
   );
+}
+
+// ---------------------------------------------------------------- team screen
+
+export interface TeamLive {
+  computed: number;
+  waiting: Waiting[];
+  stale: number;
+}
+
+// The team page for the office screen: this week so far, the last weeks, the
+// repos, the thanks and the waiting list. It shows no count of PRs or reviews
+// for each person, and no place numbers for people.
+export function teamScreenPage(org: string, s: TeamSettings, now: TeamWeek | null, weeks: TeamWeek[], live: TeamLive | null): string {
+  const title = `${org} · PR checks`;
+  if (!now || !live) {
+    return layout(title, `<h1>${esc(org)}</h1><p class="lead">The first data comes within one hour. This page refreshes itself.</p>`, {
+      refresh: 300, wide: true, noindex: true,
+    });
+  }
+  const full = weeks.filter((w) => w.week < now.week && w.merged);
+  const last = full[0];
+  const base = median(full.slice(0, 4).map((w) => pctN(w.checked, w.merged)));
+  const updated = new Date(live.computed).toISOString().slice(11, 16);
+  const tile = (what: string, big: string, sub: string, accent = false) =>
+    `<div class="tile"><div class="what">${what}</div><div class="big${accent ? " accent" : ""}">${big}</div><div class="sub">${sub}</div></div>`;
+  const tiles = [
+    tile("Checked before the merge", `${pctN(now.checked, now.merged)}%`,
+      `of ${fmtN(now.merged)} merged PRs` + (last ? ` · last week ${pctN(last.checked, last.merged)}%` : "") + (base !== null ? ` · 4-week median ${Math.round(base)}%` : ""), true),
+    tile("AI review", `${pctN(now.ai, now.merged)}%`, `human review: ${pctN(now.human, now.merged)}%`),
+    tile("Risky PRs with a human review", `${fmtN(now.risky_human)} of ${fmtN(now.risky)}`, esc(s.risky.join(", "))),
+    tile("Merged in &lt;10 min with no check", fmtN(now.fast_unchecked), "the number to bring down"),
+  ];
+  const trend = [now, ...full].slice(0, 9).reverse();
+  const trendRows = trend
+    .map((w) => {
+      const p = pctN(w.checked, w.merged);
+      return `<tr><td>${w.week === now.week ? "this week" : esc(dayName(w.week))}</td><td class="n">${fmtN(w.merged)}</td><td class="n">${p}%</td><td style="width:45%"><div class="bar" style="width:${p}%"></div></td></tr>`;
+    })
+    .join("");
+  const repos = now.by_repo
+    .filter(([, m]) => m >= 3)
+    .sort((a, b) => b[2] / b[1] - a[2] / a[1] || b[1] - a[1])
+    .slice(0, 12)
+    .map(([r, m, c]) => `<tr><td>${esc(r.split("/")[1] ?? r)}</td><td class="n">${fmtN(m)}</td><td class="n">${pctN(c, m)}%</td><td style="width:35%"><div class="bar" style="width:${pctN(c, m)}%"></div></td></tr>`)
+    .join("");
+  const r = recognition(now, full);
+  const thanks: string[] = [];
+  for (const [k, n] of r.found) thanks.push(`<li><b>${esc(k)}</b>: a review found something in ${fmtN(n)} PR${n === 1 ? "" : "s"}</li>`);
+  for (const x of r.all_checked) thanks.push(`<li><b>${esc(x.login)}</b>: all ${fmtN(x.prs)} PRs checked${x.weeks > 1 ? `, ${x.weeks} weeks in a row` : ""}</li>`);
+  for (const x of r.repos) thanks.push(`<li><b>${esc(x)}</b>: all PRs checked (5 or more)</li>`);
+  const waiting = live.waiting
+    .map((x) => `<li><a href="${esc(x.url)}">${esc(x.repo)}#${x.number}</a> · ${x.days} day${x.days === 1 ? "" : "s"}${x.waits_for.length ? ` · waits for ${esc(x.waits_for.join(", "))}` : ""}</li>`)
+    .join("");
+  const body = `<h1>${esc(org)} · PR checks</h1>
+<p class="lead">This week so far (from Monday ${esc(dayName(now.week))}) · updated ${updated} UTC · ${fmtN(now.merged)} PRs merged in ${fmtN(now.repos)} repos by ${fmtN(now.people)} people · open to merge: median ${dur(now.hours_median)}</p>
+<div class="tiles">${tiles.join("")}</div>
+<div class="cols">
+<div><h2>Checked before the merge, by week</h2><table><tr><th>Week</th><th class="n">Merged</th><th class="n">Checked</th><th></th></tr>${trendRows}</table></div>
+<div><h2>Repos this week (3 or more merged PRs)</h2>${repos ? `<table><tr><th>Repo</th><th class="n">Merged</th><th class="n">Checked</th><th></th></tr>${repos}</table>` : `<p class="lead">No repo has 3 merged PRs yet this week.</p>`}</div>
+<div><h2>Thanks this week</h2>${thanks.length ? `<ul class="plain">${thanks.join("")}</ul>` : `<p class="lead">No recognition yet this week.</p>`}</div>
+<div><h2>Waiting for a check</h2>${waiting ? `<ul class="plain">${waiting}</ul>` : `<p class="lead">No open PR from the last 30 days waits for a check.</p>`}${live.stale ? `<p class="lead">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</div>
+</div>
+<p class="lead">A check is an AI review or a review by another person before the merge. Risky PRs change ${esc(s.risky.join(", "))}. This page shows no count of PRs or reviews for each person.</p>`;
+  return layout(title, body, { refresh: 900, wide: true, noindex: true });
 }

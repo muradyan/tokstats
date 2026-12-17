@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS teams (
   settings TEXT NOT NULL,     -- JSON (see TeamSettings in src/team.ts)
   last_post_week TEXT,        -- the Monday of the last week that was posted
   last_error TEXT,
+  screen_hash TEXT,           -- sha256 of the key of the secret screen link (/t/ORG/KEY)
+  live TEXT,                  -- JSON: the open PRs at the last hourly update
   created INTEGER NOT NULL,
   updated INTEGER NOT NULL
 );

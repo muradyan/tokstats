@@ -21,7 +21,7 @@ import {
   prOwner,
 } from "./github";
 import { CaseInput, CaseStudy, Effort, MAX_CASES, checkCases } from "./cases";
-import { appPage, homePage, notFoundPage, privacyPage, profilePage } from "./page";
+import { TeamLive, appPage, homePage, notFoundPage, privacyPage, profilePage, teamScreenPage } from "./page";
 import { Profile, PrState, computeProfile } from "./profile";
 import { BadRow, DayRow, MAX_ROWS, PR_URL, checkRow } from "./rows";
 import {
@@ -35,6 +35,7 @@ import {
   openPrs,
   slackPayload,
   slackText,
+  storedSettings,
   summarizeWeek,
   waitingList,
   weekOf,
@@ -661,6 +662,8 @@ interface TeamRow {
   settings: string;
   last_post_week: string | null;
   last_error: string | null;
+  screen_hash: string | null; // sha256 of the key of the screen link
+  live: string | null; // JSON TeamLive: the open PRs at the last update
   created: number;
   updated: number;
 }
@@ -689,9 +692,10 @@ function teamInfo(t: TeamRow) {
     admin: t.admin_login,
     channel: t.channel,
     webhook: "set",
-    settings: JSON.parse(t.settings) as TeamSettings,
+    settings: storedSettings(t.settings),
     last_post_week: t.last_post_week,
     last_error: t.last_error,
+    screen: !!t.screen_hash,
   };
 }
 
@@ -702,7 +706,7 @@ async function putTeam(req: Request, env: Env, a: Auth, org: string): Promise<Re
   if (!old && !body?.slack_webhook) return err("slack_webhook is necessary for a new team");
   const webhook = body?.slack_webhook ? await seal(env, checkWebhook(env, body.slack_webhook)) : old!.webhook;
   const channel = body?.channel === undefined ? (old?.channel ?? null) : String(body.channel ?? "").slice(0, 80) || null;
-  const settings = checkSettings(body?.settings ?? {}, old ? JSON.parse(old.settings) : DEFAULT_SETTINGS);
+  const settings = checkSettings(body?.settings ?? {}, old ? storedSettings(old.settings) : DEFAULT_SETTINGS);
   const now = Date.now();
   await env.DB.prepare(
     `INSERT INTO teams (org, login, admin_login, webhook, channel, settings, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -742,7 +746,7 @@ async function storedWeek(env: Env, org: string, week: string): Promise<TeamWeek
 // database comes from GitHub, but at most `backfill` of them: one week takes
 // up to 30 seconds for a large organization.
 async function teamPost(env: Env, t: TeamRow, week: string, backfill: number): Promise<{ week: TeamWeek; parts: string[] }> {
-  const s = JSON.parse(t.settings) as TeamSettings;
+  const s = storedSettings(t.settings);
   const token = await orgToken(env, t.login);
   const gql = (q: string, v: Record<string, unknown>) => graphql(env, token, q, v);
   const store = (w: TeamWeek) =>
@@ -792,6 +796,77 @@ async function teamPreview(env: Env, a: Auth, org: string, send: boolean): Promi
   return json({ org: t.login, week, sent: send, text: p.parts.join("\n\n"), data: p.week });
 }
 
+// The current week so far and the open PRs, for the screen. `backfill`: how
+// many of the 8 earlier weeks to read from GitHub when they are missing.
+async function refreshLive(env: Env, t: TeamRow, backfill: number, now = Date.now()): Promise<void> {
+  const s = storedSettings(t.settings);
+  const token = await orgToken(env, t.login);
+  const gql = (q: string, v: Record<string, unknown>) => graphql(env, token, q, v);
+  const store = (w: TeamWeek) =>
+    env.DB.prepare("INSERT OR REPLACE INTO team_weeks (org, week, data, computed) VALUES (?, ?, ?, ?)")
+      .bind(t.org, w.week, JSON.stringify(w), Date.now())
+      .run();
+  const week = weekOf(now);
+  await store(summarizeWeek(week, await mergedPrs(gql, t.login, week), s));
+  const open = waitingList(await openPrs(gql, t.login), s, now, 10);
+  const live: TeamLive = { computed: now, waiting: open.list, stale: open.stale };
+  await env.DB.prepare("UPDATE teams SET live = ? WHERE org = ?").bind(JSON.stringify(live), t.org).run();
+  for (let i = 1; i <= 8 && backfill > 0; i++) {
+    const wk = addWeeks(week, -i);
+    if (await storedWeek(env, t.org, wk)) continue;
+    backfill -= 1;
+    await store(summarizeWeek(wk, await mergedPrs(gql, t.login, wk), s));
+  }
+}
+
+// Make a new secret link for the screen (the old one stops), or stop it.
+async function teamScreen(req: Request, env: Env, a: Auth, org: string, origin: string): Promise<Response> {
+  await teamAdmin(env, a, org);
+  const t = await teamRow(env, org);
+  if (!t) return err(`${org} has no team setup; run \`tokstats team setup ${org}\``, 404);
+  const body = await readJson(req).catch(() => ({}));
+  if (body?.off) {
+    await env.DB.prepare("UPDATE teams SET screen_hash = NULL, live = NULL WHERE org = ?").bind(t.org).run();
+    return json({ screen: false });
+  }
+  const key = randomToken(24);
+  await env.DB.prepare("UPDATE teams SET screen_hash = ? WHERE org = ?").bind(await sha256(key), t.org).run();
+  await refreshLive(env, t, 1);
+  return json({ screen: true, url: `${origin}/t/${encodeURIComponent(t.login)}/${key}` });
+}
+
+async function screenPage(env: Env, org: string, key: string): Promise<Response> {
+  const t = LOGIN.test(org) && /^[\w-]{20,64}$/.test(key) ? await teamRow(env, org) : null;
+  if (!t || !t.screen_hash || t.screen_hash !== (await sha256(key))) return html(notFoundPage(), 404);
+  const rows = await env.DB.prepare("SELECT data FROM team_weeks WHERE org = ? ORDER BY week DESC LIMIT 9").bind(t.org).all<{ data: string }>();
+  const weeks = rows.results.map((r) => JSON.parse(r.data) as TeamWeek);
+  const current = weekOf(Date.now());
+  const now = weeks.find((w) => w.week === current) ?? null;
+  const page = teamScreenPage(t.login, storedSettings(t.settings), now, weeks, t.live ? (JSON.parse(t.live) as TeamLive) : null);
+  return new Response(page, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, nofollow",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+// Each hour: update the screens (current week, open PRs, one missing earlier week).
+export async function refreshScreens(env: Env, now = Date.now()): Promise<void> {
+  const rows = await env.DB.prepare("SELECT * FROM teams WHERE screen_hash IS NOT NULL").all<TeamRow>();
+  for (const t of rows.results) {
+    try {
+      await refreshLive(env, t, 1, now);
+    } catch (e) {
+      console.error(`screen ${t.org}:`, e);
+    }
+  }
+}
+
 async function teamRoute(fn: () => Promise<Response>): Promise<Response> {
   try {
     return await fn();
@@ -811,7 +886,7 @@ export async function postTeams(env: Env, now = Date.now()): Promise<void> {
   const week = addWeeks(weekOf(now), -1);
   const rows = await env.DB.prepare("SELECT * FROM teams WHERE last_post_week IS NULL OR last_post_week < ?").bind(week).all<TeamRow>();
   for (const t of rows.results) {
-    if (d.getUTCHours() < (JSON.parse(t.settings) as TeamSettings).post_hour) continue;
+    if (d.getUTCHours() < (storedSettings(t.settings)).post_hour) continue;
     try {
       const p = await teamPost(env, t, week, 4);
       await sendSlack(env, t, p.parts);
@@ -858,13 +933,14 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (method === "POST" && path === "/api/logins") return loginsStart(req, env, a);
     const lm = /^\/api\/logins\/([^/]+)$/.exec(path);
     if (method === "DELETE" && lm) return loginsRemove(env, a, decodeURIComponent(lm[1]), ctx);
-    const tm = /^\/api\/teams\/([^/]+)(\/preview|\/post)?$/.exec(path);
+    const tm = /^\/api\/teams\/([^/]+)(\/preview|\/post|\/screen)?$/.exec(path);
     if (tm) {
       const org = decodeURIComponent(tm[1]);
       return teamRoute(() => {
         if (!tm[2] && method === "GET") return getTeam(env, a, org);
         if (!tm[2] && method === "PUT") return putTeam(req, env, a, org);
         if (!tm[2] && method === "DELETE") return deleteTeam(env, a, org);
+        if (tm[2] === "/screen" && method === "POST") return teamScreen(req, env, a, org, origin);
         if (tm[2] && method === "POST") return teamPreview(env, a, org, tm[2] === "/post");
         return Promise.resolve(err("method not allowed", 405));
       });
@@ -876,6 +952,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (path === "/") return html(homePage(installUrl(env)));
   if (path === "/github/installed") return appInstalled(url, env, ctx);
   if (path === "/privacy") return html(privacyPage());
+  const sm = /^\/t\/([^/]+)\/([^/]+)$/.exec(path);
+  if (sm) return screenPage(env, decodeURIComponent(sm[1]), sm[2]);
   if (path === "/robots.txt") return new Response("User-agent: *\nAllow: /\n", { headers: { "Content-Type": "text/plain" } });
 
   const m = /^\/u\/([^/]+?)(\.json|\/card\.svg)?$/.exec(path);
@@ -913,6 +991,11 @@ export default {
       await postTeams(env);
     } catch (e) {
       console.error("team posts:", e);
+    }
+    try {
+      await refreshScreens(env);
+    } catch (e) {
+      console.error("team screens:", e);
     }
     await checkAndRecompute(env, 2000);
   },

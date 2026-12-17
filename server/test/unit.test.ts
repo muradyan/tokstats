@@ -6,7 +6,8 @@ import { appJwt, factsOf, factsQuery, prOwner, prQuery } from "../src/github";
 import { isGenerated, layersOf, prSize } from "../src/layers";
 import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
-import { BadSettings, DEFAULT_SETTINGS, GhPr, addWeeks, checkSettings, prCheck, slackPayload, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
+import { teamScreenPage } from "../src/page";
+import { BadSettings, DEFAULT_SETTINGS, GhPr, storedSettings, addWeeks, checkSettings, prCheck, slackPayload, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
   const b = new Uint8Array(36);
@@ -363,6 +364,40 @@ describe("teams", () => {
     const payload = slackPayload(slackText("acme", w, [], { list: [], stale: 0 }, s)) as any;
     expect(payload.blocks[0].type).toBe("section");
     expect(payload.text).not.toContain("*");
+  });
+
+  it("does not count a setup error of a review bot as a review", () => {
+    const merged = Date.parse("2026-12-08T10:00:00Z");
+    const err = teamPr(1, { comments: { nodes: [{ author: { login: "claude", __typename: "Bot" }, createdAt: "2026-12-08T09:30:00Z",
+      body: "Claude Approvals: More than one Claude organization is connected to this GitHub account, and none has been chosen." }] } });
+    expect(prCheck(err, s, merged).ai).toBe(false);
+    const ok = teamPr(2, { comments: { nodes: [{ author: { login: "claude", __typename: "Bot" }, createdAt: "2026-12-08T09:30:00Z", body: "Code review: 2 findings" }] } });
+    expect(prCheck(ok, s, merged).ai).toBe(true);
+    // settings stored before ai_ignore existed get the default
+    const { ai_ignore, ...old } = DEFAULT_SETTINGS;
+    expect(storedSettings(JSON.stringify(old)).ai_ignore).toBe(ai_ignore);
+  });
+
+  it("renders the screen page without counts for each person", () => {
+    const w = summarizeWeek("2026-12-14", [
+      teamPr(1, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review" }] } }),
+      teamPr(2, { reviews: { nodes: [{ author: { login: "bob" }, state: "CHANGES_REQUESTED", submittedAt: "2026-12-08T09:02:00Z", body: "" }] } }),
+      teamPr(3, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review" }] } }),
+    ], s);
+    const lastWeek = { ...w, week: "2026-12-07", merged: 10, checked: 5 };
+    const html = teamScreenPage("acme", s, w, [w, lastWeek], { computed: Date.parse("2026-12-17T10:00:00Z"), waiting: [
+      { url: "https://github.com/acme/api/pull/9", repo: "api", number: 9, days: 2, waits_for: ["<cid>"] },
+    ], stale: 4 });
+    expect(html).toContain("<h1>acme · PR checks</h1>");
+    expect(html).toContain("updated 10:00 UTC");
+    expect(html).toContain(">100%<");
+    expect(html).toContain("last week 50%");
+    expect(html).toContain("<b>bob</b>: a review found something in 1 PR");
+    expect(html).toContain("<b>ann</b>: all 3 PRs checked");
+    expect(html).toContain("waits for &lt;cid&gt;");
+    expect(html).toContain("4 open PRs are older than 30 days");
+    expect(html).toContain('http-equiv="refresh" content="900"');
+    expect(teamScreenPage("acme", s, null, [], null)).toContain("The first data comes within one hour");
   });
 
   it("lists open PRs that wait for a check, oldest first", () => {

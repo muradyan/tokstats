@@ -243,7 +243,15 @@ GitHub App installed.
 tokstats team setup my-org --channel '#tech'   # asks for the Slack webhook URL (hidden input)
 tokstats team preview my-org                   # the next post, without a post
 tokstats team post my-org                      # post the last full week now
+tokstats team screen my-org                    # a secret link to the team page, for an office screen
 ```
+
+The team page (`tokstats team screen`) shows this week so far: the same
+numbers as the post, the last 8 weeks, the repos with 3 or more merged PRs,
+the thanks and the waiting list. The server updates it every hour, and the page
+refreshes itself. Anyone with the link can see the page, so use it only on the
+office screen. Run the command again for a new link (the old link stops), or
+add `--off` to stop it.
 
 The post comes every Monday at 08:00 UTC (`--hour` changes it). It shows the
 behavior that the team wants, not a rank of people:
@@ -265,7 +273,8 @@ these counts.
 
 An AI review is a review or comment by a bot in `--ai-bot` (default: `claude`,
 `coderabbitai`, Copilot), or a comment whose first line matches `--ai-marker`
-(default: it starts with "AI review"). A GitHub check is a stronger signal than
+(default: it starts with "AI review"). A bot comment that is a setup error (for
+example, "More than one Claude organization is connected") does not count. A GitHub check is a stronger signal than
 a comment, and it can become a required check.
 
 The server keeps counts for each week and the logins for the "Thanks" line. It
@@ -293,7 +302,7 @@ data of the team.
 | `tokstats account` | Show what tokstats.dev has for you: hosts, days, PR checks, other logins. |
 | `tokstats case [list\|candidates\|add URL\|remove URL]` | Case studies on your page (see [Case studies on your page](#case-studies-on-your-page)). |
 | `tokstats logins [list\|add LOGIN\|remove LOGIN\|prove CODE]` | Your other GitHub accounts: their merged PRs count too (see [More than one GitHub account](#more-than-one-github-account)). |
-| `tokstats team setup\|show\|preview\|post\|remove ORG` | A weekly Slack post about the PRs of your GitHub organization, for its admins (see [A weekly team post in Slack](#a-weekly-team-post-in-slack)). |
+| `tokstats team setup\|show\|preview\|post\|screen\|remove ORG` | A weekly Slack post about the PRs of your GitHub organization, for its admins (see [A weekly team post in Slack](#a-weekly-team-post-in-slack)). |
 | `tokstats unlink [--delete]` | Remove the link of this computer; `--delete` also deletes all your data on the server. |
 
 ## What the report counts

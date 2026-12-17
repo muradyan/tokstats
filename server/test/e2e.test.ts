@@ -476,6 +476,25 @@ describe("tokstats.dev", () => {
     expect(slackPosts[0].blocks[0].text.text).toContain("Checked before the merge: 67%");
     expect((await api("GET", "/api/teams/acme", undefined, token)).body.last_post_week).toBe(lastWeek);
 
+    // The screen: a secret link that only the newest key opens.
+    const sc = await api("POST", "/api/teams/acme/screen", undefined, token);
+    expect(sc.status).toBe(200);
+    // wrangler dev gives the origin of the route (tokstats.dev): ask the local Worker.
+    const local = (u: string) => base + new URL(u).pathname;
+    expect(sc.body.url).toMatch(/\/t\/acme\/[\w-]{30,}$/);
+    const page = await fetch(local(sc.body.url));
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Cache-Control")).toBe("private, no-store");
+    const text = await page.text();
+    expect(text).toContain("acme · PR checks");
+    expect(text).toContain("api#9");
+    expect((await fetch(local(sc.body.url) + "x")).status).toBe(404);
+    const sc2 = await api("POST", "/api/teams/acme/screen", undefined, token);
+    expect((await fetch(local(sc.body.url))).status).toBe(404);
+    expect((await fetch(local(sc2.body.url))).status).toBe(200);
+    expect((await api("POST", "/api/teams/acme/screen", { off: true }, token)).body.screen).toBe(false);
+    expect((await fetch(local(sc2.body.url))).status).toBe(404);
+
     // A webhook that Slack removed: a clear error.
     await api("PUT", "/api/teams/acme", { slack_webhook: slackUrl("gone") }, token);
     const gone = await api("POST", "/api/teams/acme/post", undefined, token);

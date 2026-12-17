@@ -14,6 +14,7 @@ import { prSize } from "./layers";
 export interface TeamSettings {
   ai_marker: string; // regular expression (case-insensitive) for the first line of an AI review comment
   ai_bots: string[]; // bot logins whose review or comment is an AI review
+  ai_ignore: string; // regular expression: a bot comment that matches it is not a review (for example a setup error)
   risky: string[]; // layers that need a human review
   post_hour: number; // the hour (UTC) on Monday for the Slack post
 }
@@ -21,6 +22,7 @@ export interface TeamSettings {
 export const DEFAULT_SETTINGS: TeamSettings = {
   ai_marker: "^\\W*(independent\\s+)?AI review",
   ai_bots: ["claude", "coderabbitai", "copilot-pull-request-reviewer", "github-copilot"],
+  ai_ignore: "More than one Claude organization|none has been chosen|not (yet )?(set up|connected|enabled)",
   risky: ["database", "auth", "infrastructure"],
   post_hour: 8,
 };
@@ -30,13 +32,24 @@ const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 
 export class BadSettings extends Error {}
 
+// Stored settings from an older version can miss a field: the default fills it.
+export function storedSettings(json: string): TeamSettings {
+  return { ...DEFAULT_SETTINGS, ...(JSON.parse(json) as Partial<TeamSettings>) };
+}
+
 export function checkSettings(input: unknown, base: TeamSettings = DEFAULT_SETTINGS): TeamSettings {
-  const s = { ...base, ...((input as object) ?? {}) } as TeamSettings;
+  const s = { ...DEFAULT_SETTINGS, ...base, ...((input as object) ?? {}) } as TeamSettings;
   if (typeof s.ai_marker !== "string" || !s.ai_marker || s.ai_marker.length > 200) throw new BadSettings("ai_marker must be a short text");
   try {
     new RegExp(s.ai_marker, "i");
   } catch {
     throw new BadSettings("ai_marker is not a valid regular expression");
+  }
+  if (typeof s.ai_ignore !== "string" || s.ai_ignore.length > 300) throw new BadSettings("ai_ignore must be a short text");
+  try {
+    new RegExp(s.ai_ignore || "(?!)", "i");
+  } catch {
+    throw new BadSettings("ai_ignore is not a valid regular expression");
   }
   if (!Array.isArray(s.ai_bots) || s.ai_bots.length > 20 || !s.ai_bots.every((b) => typeof b === "string" && LOGIN.test(b))) {
     throw new BadSettings("ai_bots must be a list of GitHub logins (20 or less)");
@@ -48,6 +61,7 @@ export function checkSettings(input: unknown, base: TeamSettings = DEFAULT_SETTI
   return {
     ai_marker: s.ai_marker,
     ai_bots: s.ai_bots.map((b) => b.replace(/\[bot\]$/, "")),
+    ai_ignore: s.ai_ignore,
     risky: [...new Set(s.risky)],
     post_hour: s.post_hour,
   };
@@ -157,15 +171,18 @@ export interface PrCheck {
 export function prCheck(pr: GhPr, s: TeamSettings, until: number): PrCheck {
   const author = lc(pr.author?.login);
   const marker = new RegExp(s.ai_marker, "i");
+  const ignore = s.ai_ignore ? new RegExp(s.ai_ignore, "i") : null;
   const bots = new Set(s.ai_bots.map(lc));
   const before = (t: string | null) => !t || Date.parse(t) <= until;
+  const isAi = (who: string, body: string | null) =>
+    (bots.has(who) || marker.test(firstLine(body))) && !(ignore && ignore.test((body ?? "").slice(0, 1000)));
   let ai = false;
   let human = false;
   const found = new Set<string>();
   for (const r of pr.reviews?.nodes ?? []) {
     if (r.state === "PENDING" || !before(r.submittedAt)) continue;
     const who = lc(r.author?.login);
-    if (bots.has(who) || marker.test(firstLine(r.body))) {
+    if (isAi(who, r.body)) {
       ai = true;
       continue;
     }
@@ -175,7 +192,7 @@ export function prCheck(pr: GhPr, s: TeamSettings, until: number): PrCheck {
   }
   for (const c of pr.comments?.nodes ?? []) {
     if (!before(c.createdAt)) continue;
-    if (bots.has(lc(c.author?.login)) || marker.test(firstLine(c.body))) ai = true;
+    if (isAi(lc(c.author?.login), c.body)) ai = true;
   }
   return { ai, human, found: [...found] };
 }
@@ -304,24 +321,24 @@ export function waitingList(prs: GhPr[], s: TeamSettings, now: number, max = 5):
 
 // ---------------------------------------------------------------- the Slack post
 
-const pct = (a: number, b: number) => (b ? Math.round((100 * a) / b) : 0);
+export const pct = (a: number, b: number) => (b ? Math.round((100 * a) / b) : 0);
 
 function esc(t: string): string {
   return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function dur(h: number | null): string {
+export function dur(h: number | null): string {
   if (h === null) return "-";
   if (h < 1) return `${Math.round(h * 60)} min`;
   if (h < 48) return `${Math.round(h)} h`;
   return `${Math.round(h / 24)} days`;
 }
 
-function median(xs: number[]): number | null {
+export function median(xs: number[]): number | null {
   return quantile(xs, 0.5);
 }
 
-function dayName(week: string): string {
+export function dayName(week: string): string {
   return new Date(week + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
@@ -334,6 +351,25 @@ function streak(login: string, w: TeamWeek, before: TeamWeek[]): number {
     n += 1;
   }
   return n;
+}
+
+export interface Recognition {
+  found: [string, number][]; // reviewer, PRs where the review found something
+  all_checked: { login: string; prs: number; weeks: number }[]; // 3 or more PRs, all checked
+  repos: string[]; // 5 or more PRs, all checked
+}
+
+// Recognition, not a rank: the lists are sorted, but the page and the post
+// show no place numbers and no counts of PRs or reviews against each other.
+export function recognition(w: TeamWeek, before: TeamWeek[]): Recognition {
+  return {
+    found: Object.entries(w.found).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+    all_checked: Object.entries(w.by_author)
+      .filter(([, [m, c]]) => m >= 3 && c === m)
+      .map(([login, [prs]]) => ({ login, prs, weeks: streak(login, w, before) }))
+      .sort((a, b) => b.weeks - a.weeks || b.prs - a.prs || a.login.localeCompare(b.login)),
+    repos: w.by_repo.filter(([, m, c]) => m >= 5 && c === m).map(([r]) => r.split("/")[1] ?? r),
+  };
 }
 
 // The text of the weekly post (Slack mrkdwn). `before`: the earlier weeks, the
@@ -376,22 +412,14 @@ export function slackText(
     out.push(stale);
   }
   const thanks: string[] = [];
-  const found = Object.entries(w.found).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  if (found.length) {
-    thanks.push(`Reviews that found something (changes requested or review comments): ${found.map(([k, n]) => `${esc(k)} (${n})`).join(", ")}`);
+  const r = recognition(w, before);
+  if (r.found.length) {
+    thanks.push(`Reviews that found something (changes requested or review comments): ${r.found.map(([k, n]) => `${esc(k)} (${n})`).join(", ")}`);
   }
-  const all = Object.entries(w.by_author)
-    .filter(([, [m, c]]) => m >= 3 && c === m)
-    .map(([k, [m]]) => {
-      const n = streak(k, w, before);
-      return { k, m, n };
-    })
-    .sort((a, b) => b.n - a.n || b.m - a.m || a.k.localeCompare(b.k));
-  if (all.length) {
-    thanks.push(`All PRs checked (3 or more PRs): ${all.map((x) => `${esc(x.k)} (${x.m} PRs${x.n > 1 ? `, ${x.n} weeks in a row` : ""})`).join(", ")}`);
+  if (r.all_checked.length) {
+    thanks.push(`All PRs checked (3 or more PRs): ${r.all_checked.map((x) => `${esc(x.login)} (${x.prs} PRs${x.weeks > 1 ? `, ${x.weeks} weeks in a row` : ""})`).join(", ")}`);
   }
-  const repos = w.by_repo.filter(([, m, c]) => m >= 5 && c === m).map(([r]) => r.split("/")[1] ?? r);
-  if (repos.length) thanks.push(`Repos with all PRs checked (5 or more PRs): ${esc(repos.slice(0, 8).join(", "))}`);
+  if (r.repos.length) thanks.push(`Repos with all PRs checked (5 or more PRs): ${esc(r.repos.slice(0, 8).join(", "))}`);
   if (thanks.length) out.push("*Thanks*\n" + thanks.map((t) => "• " + t).join("\n"));
   if (pageUrl) out.push(`<${esc(pageUrl)}|More on tokstats.dev>`);
   return out;

@@ -355,6 +355,10 @@ def team_preview(org: str, send: bool = False) -> Dict[str, Any]:
     return _api("POST", _team_path(org, "/post" if send else "/preview"), timeout=300)
 
 
+def team_screen(org: str, off: bool = False) -> Dict[str, Any]:
+    return _api("POST", _team_path(org, "/screen"), {"off": True} if off else {}, timeout=300)
+
+
 def publish(public: bool = True) -> Dict[str, Any]:
     return _api("POST", "/api/me/visibility", {"public": public})
 

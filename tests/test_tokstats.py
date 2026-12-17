@@ -594,6 +594,8 @@ def test_team_setup_asks_for_the_webhook_only_for_a_new_team(env, monkeypatch, c
             return {"text": "*Checked before the merge: 80%*", "sent": False}
         if path.endswith("/post"):
             return {"text": "*Checked before the merge: 80%*", "sent": True}
+        if path.endswith("/screen"):
+            return {"screen": False} if body.get("off") else {"screen": True, "url": "https://t/t/acme/k3y"}
         return {"deleted": True}
 
     monkeypatch.setattr(server, "_api", fake_api)
@@ -610,5 +612,9 @@ def test_team_setup_asks_for_the_webhook_only_for_a_new_team(env, monkeypatch, c
     assert "80%" in capsys.readouterr().out
     assert main(["team", "post", "acme", "--yes"]) == 0
     assert "Posted to Slack." in capsys.readouterr().out
+    assert main(["team", "screen", "acme"]) == 0
+    assert "https://t/t/acme/k3y" in capsys.readouterr().out
+    assert main(["team", "screen", "acme", "--off"]) == 0
+    assert "stopped" in capsys.readouterr().out
     assert main(["team", "remove", "acme", "--yes"]) == 0
     assert main(["team", "setup", "not a login"]) == 1
