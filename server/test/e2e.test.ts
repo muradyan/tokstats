@@ -482,7 +482,7 @@ describe("tokstats.dev", () => {
     expect(pre.body.text).toContain("*Reviewed before the merge:* 67%");
     expect(pre.body.text).toContain("risky PRs (database, auth, infrastructure) with a human review: 1 of 1");
     expect(pre.body.text).toContain("merged in less than 10 minutes with no review: 1");
-    expect(pre.body.text).toContain("• dev: 2 · 0");
+    expect(pre.body.text).toContain("• dev: *2*: 2 · 0");
     expect(pre.body.text).toContain("|api#9> 3 days, waits for dev");
     expect(pre.body.text).toContain("reviews that found something (changes requested or review comments): rev1 (1)");
     expect(slackPosts.length).toBe(0);

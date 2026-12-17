@@ -412,24 +412,26 @@ export function versus(now: number | null | undefined, prev: number | null | und
 
 export interface PersonRow {
   login: string;
-  now: number; // merged PRs in the week
-  prev: number; // merged PRs in the week before
-  lines_per_pr: number | null; // over the two weeks, without generated files
+  weeks: number[]; // merged PRs in each week, the newest first
+  total: number;
+  lines_per_pr: number | null; // over the weeks, without generated files
 }
 
-// Merged PRs for each person in two weeks, most first. The size next to the
-// count shows when a large count comes from very small PRs.
-export function people(cur: TeamWeek, prev?: TeamWeek): PersonRow[] {
-  const logins = new Set([...Object.keys(cur.by_author), ...Object.keys(prev?.by_author ?? {})]);
+// Merged PRs for each person in the newest `n` weeks of `weeks` (newest
+// first), the largest total first. The size next to the count shows when a
+// large count comes from very small PRs.
+export function people(weeks: TeamWeek[], n = 4): PersonRow[] {
+  const ws = weeks.slice(0, n);
+  const logins = new Set(ws.flatMap((w) => Object.keys(w.by_author)));
   return [...logins]
     .map((login) => {
-      const a = cur.by_author[login] ?? [0, 0, 0];
-      const b = prev?.by_author[login] ?? [0, 0, 0];
-      const n = a[0] + b[0];
-      const lines = (a[2] ?? 0) + (b[2] ?? 0);
-      return { login, now: a[0], prev: b[0], lines_per_pr: n && (a[2] !== undefined || b[2] !== undefined) ? Math.round(lines / n) : null };
+      const counts = ws.map((w) => w.by_author[login]?.[0] ?? 0);
+      const total = counts.reduce((x, y) => x + y, 0);
+      const known = ws.some((w) => w.by_author[login]?.[2] !== undefined);
+      const lines = ws.reduce((x, w) => x + (w.by_author[login]?.[2] ?? 0), 0);
+      return { login, weeks: counts, total, lines_per_pr: total && known ? Math.round(lines / total) : null };
     })
-    .sort((x, y) => y.now + y.prev - (x.now + x.prev) || y.now - x.now || x.login.localeCompare(y.login));
+    .sort((x, y) => y.total - x.total || y.weeks[0] - x.weeks[0] || x.login.localeCompare(y.login));
 }
 
 export interface RepoRow {
@@ -487,11 +489,12 @@ export function slackText(
       ` · merged in less than 10 minutes with no review: ${w.fast_unchecked}` +
       (w.risky ? ` · risky PRs (${s.risky.join(", ")}) with a human review: ${w.risky_human} of ${w.risky}` : ""),
   );
-  const ppl = people(w, p).slice(0, 15);
+  const four = [w, ...before].slice(0, 4);
+  const ppl = people(four).slice(0, 15);
   if (ppl.length) {
     out.push(
-      `*Merged PRs by person* (${weekRange(w.week)} · ${p ? weekRange(p.week) : "the week before"} · lines per PR):\n` +
-        ppl.map((x) => `• ${esc(x.login)}: ${x.now} · ${x.prev}${x.lines_per_pr !== null ? ` · ${x.lines_per_pr}` : ""}`).join("\n"),
+      `*Merged PRs by person, last ${four.length} week${four.length === 1 ? "" : "s"}* (total: ${four.map((x) => weekRange(x.week)).join(" · ")} · lines per PR):\n` +
+        ppl.map((x) => `• ${esc(x.login)}: *${x.total}*: ${x.weeks.join(" · ")}${x.lines_per_pr !== null ? ` · ${x.lines_per_pr} lines per PR` : ""}`).join("\n"),
     );
   }
   const repos = activeRepos(w, p).slice(0, 8);

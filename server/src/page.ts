@@ -81,6 +81,9 @@ body.screen .hval .m,body.screen .hl{color:var(--muted)}
 body.screen .hl{font-size:.8em;text-align:right;font-variant-numeric:tabular-nums}
 body.screen section h2+.legend{margin-top:-.3vh}
 body.screen .stack{display:flex;flex-direction:column;gap:1.4vh}
+body.screen .mini{display:flex;align-items:flex-end;gap:2px;height:1.6em;border-bottom:1px solid var(--line)}
+body.screen .mc{flex:1;max-width:1.4em;border-radius:3px 3px 0 0}
+body.screen .mc.s1{background:var(--gray)}body.screen .mc.s2{background:var(--accent);opacity:.8}
 @media (max-width:900px){body.screen{height:auto;overflow:auto}body.screen main{height:auto}body.screen .tiles{grid-template-columns:repeat(2,1fr)}body.screen .grid{grid-template-columns:1fr}}
 `;
 
@@ -147,7 +150,7 @@ export function privacyPage(): string {
 <h2>The GitHub App</h2>
 <p>The tokstats.dev GitHub App can read pull requests and the members of an organization. It cannot read code or change anything. When an account or organization installs it, the server uses it for two things:</p>
 <ul><li>The PRs that users of tokstats upload: the state, the author, the merge date, the size and the layers. The server reads the file paths to find the layers, but it does not keep them.</li>
-<li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs of each login and repository) and the Slack webhook URL (encrypted). It never keeps PR titles, comments or code. The member list tells the server who is an admin.</li></ul>
+<li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs, review counts and lines of each login, and the merged PRs of each repository), the open PRs that wait for a review (link, repository, age and the requested reviewers), and the Slack webhook URL (encrypted). It reads review comments only to find AI reviews, and does not keep them. It never keeps PR titles, descriptions, comments, file paths or code. The database is Cloudflare D1 in Eastern Europe. The member list tells the server who is an admin.</li></ul>
 <p>The team page (<code>/t/ORG</code>) asks you to sign in with GitHub, and shows only to members of the organization. The server uses the GitHub sign-in one time to learn your login, and does not keep the GitHub token. A cookie keeps you signed in for 30 days; <a href="/auth/logout">sign out</a> deletes it.</p>
 <p>Uninstall the App on GitHub at any time. <code>tokstats team remove ORG</code> deletes the data of a team.</p>
 <h2>Contact</h2>
@@ -352,12 +355,22 @@ export function teamScreenPage(
     })
     .join("");
   const axis = `<div class="cx">${trend.map((w) => `<div>${label(w)}</div>`).join("")}</div>`;
-  const ppl = people(now, last).slice(0, 12);
-  const maxP = Math.max(1, ...ppl.map((x) => Math.max(x.now, x.prev)));
+  // Merged PRs by person: 4 weeks, the oldest first in the mini columns.
+  const four = [now, ...full].slice(0, 4);
+  const ppl = people(four).slice(0, 12);
+  // Each row has its own scale: the columns show the trend of one person, the
+  // numbers show the size.
   const pplRows = ppl
-    .map((x) => `<div class="hrow l4" title="${esc(`${x.login}: ${x.now} this week, ${x.prev} last week, ${x.lines_per_pr ?? "?"} lines per PR`)}">` +
-      `<div class="hname">${esc(x.login)}</div><div class="htrack"><div class="hb s2" style="width:${pctOf(x.now, maxP)}%"></div><div class="hb s1" style="width:${pctOf(x.prev, maxP)}%"></div></div>` +
-      `<div class="hval"><b>${fmtN(x.now)}</b> <span class="m">· ${fmtN(x.prev)}</span></div><div class="hl">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</div></div>`)
+    .map((x) => {
+      const maxP = Math.max(1, ...x.weeks);
+      const tip = `${x.login}: ${x.total} merged PRs in ${four.length} weeks (` +
+        four.map((w, i) => `${w.week === now.week ? "this week" : weekRange(w.week)}: ${x.weeks[i]}`).join(", ") + `), ${x.lines_per_pr ?? "?"} lines per PR`;
+      const cols = [...x.weeks].reverse()
+        .map((n, i) => `<div class="mc${i === x.weeks.length - 1 ? " s2" : " s1"}" style="height:${n ? Math.max(6, (100 * n) / maxP) : 0}%"></div>`)
+        .join("");
+      return `<div class="hrow l4" title="${esc(tip)}"><div class="hname">${esc(x.login)}</div><div class="mini">${cols}</div>` +
+        `<div class="hval"><b>${fmtN(x.total)}</b> <span class="m">· ${fmtN(x.weeks[0])}</span></div><div class="hl">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</div></div>`;
+    })
     .join("");
   const repos = activeRepos(now, last).slice(0, 12);
   const maxR = Math.max(1, ...repos.map((x) => Math.max(x.now, x.prev)));
@@ -384,7 +397,7 @@ export function teamScreenPage(
 <div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
 <div class="cols-chart" style="height:16vh">${waitCols}</div>${axis}</div>
 <p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
-<section><h2>Merged PRs by person</h2>${pplRows ? `${legend2}<span style="margin-left:auto">lines per PR →</span></div><div class="hrows">${pplRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<div class="legend"><span><span class="key s1"></span>${four.length > 1 ? `${esc(weekRange(four[four.length - 1].week))} to ${esc(weekRange(four[1].week))}` : ""}</span><span><span class="key s2"></span>this week</span><span>columns: the trend of each person · number: <b>total</b> · this week</span><span style="margin-left:auto">lines per PR →</span></div><div class="hrows">${pplRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Waiting for a review</h2>${waitRows ? `<div class="legend"><span>open PRs from the last 30 days with no review, oldest first</span></div><div class="hrows">${waitRows}</div>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note" style="margin-top:1vh">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
 </div>`;

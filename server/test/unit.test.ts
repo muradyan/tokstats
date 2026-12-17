@@ -367,7 +367,7 @@ describe("teams", () => {
     expect(text).toContain("*Wait for the first review:* median 0 min, p90 18 min (the week before: median 2 h)");
     expect(text).toContain("*Reviewed before the merge:* 83% (AI review 67%, human review 17%) · the week before 75%");
     expect(text).toContain("risky PRs (database, auth, infrastructure) with a human review: 1 of 2");
-    expect(text).toContain("*Merged PRs by person* (7–13 Dec · 30 Nov–6 Dec · lines per PR):\n• ann: 5 · 2 · 50\n• cid: 0 · 2 · 10\n• bob: 1 · 0 · 50");
+    expect(text).toContain("*Merged PRs by person, last 2 weeks* (total: 7–13 Dec · 30 Nov–6 Dec · lines per PR):\n• ann: *7*: 5 · 2 · 50 lines per PR\n• cid: *2*: 0 · 2 · 10 lines per PR\n• bob: *1*: 1 · 0 · 50 lines per PR");
     expect(text).toContain("*Most active repos* (merged PRs, 7–13 Dec · 30 Nov–6 Dec):\n• api: 5 · 3\n• web: 1 · 0\n• old: 0 · 1");
     expect(text).toContain("<https://github.com/acme/api/pull/9|api#9> 3 days, waits for cid");
     expect(text).toContain("*Thanks* for reviews that found something (changes requested or review comments): bob (1)");
@@ -411,7 +411,9 @@ describe("teams", () => {
     expect(html).toContain('title="This week so far: 7 opened, 3 merged"');
     expect(html).toContain("7–13<br>Dec");
     expect(html).toContain('<div class="hname">ann</div>');
-    expect(html).toContain("<b>2</b> <span class=\"m\">· 4</span>");
+    // ann: 2 this week, 4 the week before -> total 6
+    expect(html).toContain("<b>6</b> <span class=\"m\">· 2</span>");
+    expect(html).toContain("ann: 6 merged PRs in 2 weeks (this week: 2, 7–13 Dec: 4)");
     expect(html).toContain('<div class="hname">&lt;eve&gt;</div>');
     expect(html).toContain("<b>2</b> <span class=\"m\">days</span>");
     expect(html).toContain("waits for &lt;cid&gt;");
