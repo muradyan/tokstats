@@ -248,30 +248,29 @@ tokstats team screen my-org                    # a secret link to the team page,
 
 For the screen without a Slack post, use `tokstats team setup my-org --no-slack`.
 
-The team page (`tokstats team screen`) shows this week so far: the same
-numbers as the post, the last 8 weeks, the repos with 3 or more merged PRs,
-the thanks and the waiting list. The server updates it every hour, and the page
+The team page (`tokstats team screen`) shows this week so far against last
+week, the flow of the last 8 weeks, merged PRs by person and by repo, the PRs
+that wait for a review, and the reviews. The server updates it every hour, and the page
 refreshes itself. Anyone with the link can see the page, so use it only on the
 office screen. Run the command again for a new link (the old link stops), or
 add `--off` to stop it.
 
 The post comes every Monday at 08:00 UTC (`--hour` changes it). It shows the
-behavior that the team wants, not a rank of people:
+flow week over week:
 
-- **Checked before the merge:** the % of merged PRs with an AI review or a
-  review by another person before the merge, and the 4-week median.
-- **Risky PRs with a human review:** PRs that change the database, auth or
-  infrastructure (`--risky` changes the layers).
-- **Merged in less than 10 minutes with no check.**
-- **The flow:** merged PRs, repos, people, the time from open to merge, and the
-  median size.
-- **Waiting for a check:** open PRs from the last 30 days that have no review
-  yet, oldest first.
-- **Thanks:** reviews that found something (changes requested or review
-  comments), people whose PRs all had a check, and repos with all PRs checked.
-
-There is no count of PRs or reviews for each person, because people can game
-these counts.
+- **Merged and opened PRs**, against the week before.
+- **The wait for the first review** (median and p90): the time from PR open to
+  the first AI review or human review.
+- **Open to merge** (median and p90), and the median PR size.
+- **Merged PRs by person** for the two weeks, with the lines per PR next to
+  the count (without generated files). A large count of very small PRs shows.
+- **The most active repos** (merged PRs in the two weeks).
+- **Waiting for a review:** open PRs from the last 30 days that have no review
+  yet, oldest first, and the count of older open PRs.
+- **Reviews:** the % of merged PRs with a review before the merge (AI or
+  human), merges in less than 10 minutes with no review, risky PRs (database,
+  auth, infrastructure; `--risky` changes them) with a human review, and thanks
+  for reviews that found something.
 
 An AI review is a review or comment by a bot in `--ai-bot` (default: `claude`,
 `coderabbitai`, Copilot), or a comment whose first line matches `--ai-marker`
@@ -279,8 +278,8 @@ An AI review is a review or comment by a bot in `--ai-bot` (default: `claude`,
 example, "More than one Claude organization is connected") does not count. A GitHub check is a stronger signal than
 a comment, and it can become a required check.
 
-The server keeps counts for each week and the logins for the "Thanks" line. It
-keeps no PR titles, comments or code. `tokstats team remove my-org` deletes the
+The server keeps counts for each week (also for each login and repo). It keeps
+no PR titles, comments or code. `tokstats team remove my-org` deletes the
 data of the team.
 
 ## Commands

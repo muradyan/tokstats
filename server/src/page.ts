@@ -3,7 +3,7 @@
 import { esc, fmtN, renderCard, shortTokens } from "./card";
 import { caseSection } from "./cases";
 import { Profile, Work } from "./profile";
-import { TeamSettings, TeamWeek, Waiting, dayName, dur, median, pct as pctN, recognition } from "./team";
+import { TeamSettings, TeamWeek, Waiting, activeRepos, dayName, dur, pct as pctN, people, reviewersWhoFound, shortDay } from "./team";
 
 const REPO = "https://github.com/muradyan/tokstats";
 
@@ -99,7 +99,7 @@ export function privacyPage(): string {
 <h2>The GitHub App</h2>
 <p>The tokstats.dev GitHub App can read pull requests and the members of an organization. It cannot read code or change anything. When an account or organization installs it, the server uses it for two things:</p>
 <ul><li>The PRs that users of tokstats upload: the state, the author, the merge date, the size and the layers. The server reads the file paths to find the layers, but it does not keep them.</li>
-<li>Teams: when an admin of the organization sets up a weekly Slack post (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each week. It keeps counts for each week, the logins for the recognition in the post, and the Slack webhook URL (encrypted). It never keeps PR titles, comments or code. The member list tells the server who is an admin.</li></ul>
+<li>Teams: when an admin of the organization sets up a team (<code>tokstats team setup</code>), the server reads the merged and open PRs of the organization each hour or week. It keeps counts for each week (also the merged PRs of each login and repository) and the Slack webhook URL (encrypted). It never keeps PR titles, comments or code. The member list tells the server who is an admin.</li></ul>
 <p>Uninstall the App on GitHub at any time. <code>tokstats team remove ORG</code> deletes the data of a team.</p>
 <h2>Contact</h2>
 <p>Open an issue on <a href="${REPO}/issues">GitHub</a>.</p>`,
@@ -238,62 +238,74 @@ ${p.models.slice(0, 8).map(([m, n]) => `<tr><td><code>${esc(m)}</code></td><td c
 export interface TeamLive {
   computed: number;
   waiting: Waiting[];
+  total?: number; // open PRs from the last 30 days that wait for a review
   stale: number;
 }
 
-// The team page for the office screen: this week so far, the last weeks, the
-// repos, the thanks and the waiting list. It shows no count of PRs or reviews
-// for each person, and no place numbers for people.
+function barCell(n: number, max: number, width = "30%"): string {
+  return `<td style="width:${width}"><div class="bar" style="width:${max ? Math.round((100 * n) / max) : 0}%"></div></td>`;
+}
+
+// The team page for the office screen: this week so far against last week,
+// the flow week over week, merged PRs by person and by repo, and the PRs that
+// wait for a review.
 export function teamScreenPage(org: string, s: TeamSettings, now: TeamWeek | null, weeks: TeamWeek[], live: TeamLive | null): string {
-  const title = `${org} · PR checks`;
+  const title = `${org} · PRs`;
   if (!now || !live) {
     return layout(title, `<h1>${esc(org)}</h1><p class="lead">The first data comes within one hour. This page refreshes itself.</p>`, {
       refresh: 300, wide: true, noindex: true,
     });
   }
-  const full = weeks.filter((w) => w.week < now.week && w.merged);
+  const full = weeks.filter((w) => w.week < now.week);
   const last = full[0];
-  const base = median(full.slice(0, 4).map((w) => pctN(w.checked, w.merged)));
   const updated = new Date(live.computed).toISOString().slice(11, 16);
   const tile = (what: string, big: string, sub: string, accent = false) =>
     `<div class="tile"><div class="what">${what}</div><div class="big${accent ? " accent" : ""}">${big}</div><div class="sub">${sub}</div></div>`;
+  const total = live.total ?? live.waiting.length;
   const tiles = [
-    tile("Checked before the merge", `${pctN(now.checked, now.merged)}%`,
-      `of ${fmtN(now.merged)} merged PRs` + (last ? ` · last week ${pctN(last.checked, last.merged)}%` : "") + (base !== null ? ` · 4-week median ${Math.round(base)}%` : ""), true),
-    tile("AI review", `${pctN(now.ai, now.merged)}%`, `human review: ${pctN(now.human, now.merged)}%`),
-    tile("Risky PRs with a human review", `${fmtN(now.risky_human)} of ${fmtN(now.risky)}`, esc(s.risky.join(", "))),
-    tile("Merged in &lt;10 min with no check", fmtN(now.fast_unchecked), "the number to bring down"),
+    tile("Merged this week", fmtN(now.merged), last ? `last week ${fmtN(last.merged)}` : "", true),
+    tile("Opened this week", now.opened === null || now.opened === undefined ? "–" : fmtN(now.opened), last?.opened != null ? `last week ${fmtN(last.opened)}` : ""),
+    tile("Wait for the first review", dur(now.wait_median ?? null), `median${last ? ` · last week ${dur(last.wait_median ?? null)}` : ""}`),
+    tile("Waiting for a review now", fmtN(total), live.waiting[0] ? `the oldest: ${live.waiting[0].days} days` : "open for more than 1 day"),
   ];
-  const trend = [now, ...full].slice(0, 9).reverse();
+  const trend = [now, ...full].slice(0, 9);
+  const maxMerged = Math.max(1, ...trend.map((w) => w.merged));
   const trendRows = trend
-    .map((w) => {
-      const p = pctN(w.checked, w.merged);
-      return `<tr><td>${w.week === now.week ? "this week" : esc(dayName(w.week))}</td><td class="n">${fmtN(w.merged)}</td><td class="n">${p}%</td><td style="width:45%"><div class="bar" style="width:${p}%"></div></td></tr>`;
-    })
+    .map((w) => `<tr><td>${w.week === now.week ? "this week (so far)" : esc(dayName(w.week))}</td>` +
+      `<td class="n">${w.opened == null ? "–" : fmtN(w.opened)}</td><td class="n">${fmtN(w.merged)}</td>${barCell(w.merged, maxMerged, "22%")}` +
+      `<td class="n">${dur(w.wait_median ?? null)}</td><td class="n">${dur(w.hours_median)}</td><td class="n">${pctN(w.checked, w.merged)}%</td></tr>`)
     .join("");
-  const repos = now.by_repo
-    .filter(([, m]) => m >= 3)
-    .sort((a, b) => b[2] / b[1] - a[2] / a[1] || b[1] - a[1])
-    .slice(0, 12)
-    .map(([r, m, c]) => `<tr><td>${esc(r.split("/")[1] ?? r)}</td><td class="n">${fmtN(m)}</td><td class="n">${pctN(c, m)}%</td><td style="width:35%"><div class="bar" style="width:${pctN(c, m)}%"></div></td></tr>`)
+  const ppl = people(now, last);
+  const maxP = Math.max(1, ...ppl.map((x) => x.now + x.prev));
+  const pplRows = ppl
+    .map((x) => `<tr><td>${esc(x.login)}</td><td class="n">${fmtN(x.now)}</td><td class="n">${fmtN(x.prev)}</td>${barCell(x.now + x.prev, maxP)}<td class="n">${x.lines_per_pr === null ? "–" : fmtN(x.lines_per_pr)}</td></tr>`)
     .join("");
-  const r = recognition(now, full);
-  const thanks: string[] = [];
-  for (const [k, n] of r.found) thanks.push(`<li><b>${esc(k)}</b>: a review found something in ${fmtN(n)} PR${n === 1 ? "" : "s"}</li>`);
-  for (const x of r.all_checked) thanks.push(`<li><b>${esc(x.login)}</b>: all ${fmtN(x.prs)} PRs checked${x.weeks > 1 ? `, ${x.weeks} weeks in a row` : ""}</li>`);
-  for (const x of r.repos) thanks.push(`<li><b>${esc(x)}</b>: all PRs checked (5 or more)</li>`);
+  const repos = activeRepos(now, last).slice(0, 12);
+  const maxR = Math.max(1, ...repos.map((x) => x.now + x.prev));
+  const repoRows = repos
+    .map((x) => `<tr><td>${esc(x.repo)}</td><td class="n">${fmtN(x.now)}</td><td class="n">${fmtN(x.prev)}</td>${barCell(x.now + x.prev, maxR)}</tr>`)
+    .join("");
   const waiting = live.waiting
     .map((x) => `<li><a href="${esc(x.url)}">${esc(x.repo)}#${x.number}</a> · ${x.days} day${x.days === 1 ? "" : "s"}${x.waits_for.length ? ` · waits for ${esc(x.waits_for.join(", "))}` : ""}</li>`)
     .join("");
-  const body = `<h1>${esc(org)} · PR checks</h1>
-<p class="lead">This week so far (from Monday ${esc(dayName(now.week))}) · updated ${updated} UTC · ${fmtN(now.merged)} PRs merged in ${fmtN(now.repos)} repos by ${fmtN(now.people)} people · open to merge: median ${dur(now.hours_median)}</p>
+  const found = reviewersWhoFound(now);
+  const lastLabel = last ? `week of ${esc(shortDay(last.week))}` : "last week";
+  const body = `<h1>${esc(org)} · PRs</h1>
+<p class="lead">This week so far (from Monday ${esc(dayName(now.week))}) · updated ${updated} UTC · ${fmtN(now.repos)} repos, ${fmtN(now.people)} people${now.bot_prs ? ` · and ${fmtN(now.bot_prs)} PRs from bots` : ""}</p>
 <div class="tiles">${tiles.join("")}</div>
+<h2>Week over week</h2>
+<table><tr><th>Week</th><th class="n">Opened</th><th class="n">Merged</th><th></th><th class="n">Wait for the first review (median)</th><th class="n">Open to merge (median)</th><th class="n">Reviewed before the merge</th></tr>${trendRows}</table>
 <div class="cols">
-<div><h2>Checked before the merge, by week</h2><table><tr><th>Week</th><th class="n">Merged</th><th class="n">Checked</th><th></th></tr>${trendRows}</table></div>
-<div><h2>Repos this week (3 or more merged PRs)</h2>${repos ? `<table><tr><th>Repo</th><th class="n">Merged</th><th class="n">Checked</th><th></th></tr>${repos}</table>` : `<p class="lead">No repo has 3 merged PRs yet this week.</p>`}</div>
-<div><h2>Thanks this week</h2>${thanks.length ? `<ul class="plain">${thanks.join("")}</ul>` : `<p class="lead">No recognition yet this week.</p>`}</div>
-<div><h2>Waiting for a check</h2>${waiting ? `<ul class="plain">${waiting}</ul>` : `<p class="lead">No open PR from the last 30 days waits for a check.</p>`}${live.stale ? `<p class="lead">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</div>
+<div><h2>Merged PRs by person</h2>${pplRows ? `<table><tr><th>Person</th><th class="n">This week</th><th class="n">${lastLabel}</th><th></th><th class="n">Lines per PR</th></tr>${pplRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</div>
+<div><h2>Most active repos</h2>${repoRows ? `<table><tr><th>Repo</th><th class="n">This week</th><th class="n">${lastLabel}</th><th></th></tr>${repoRows}</table>` : `<p class="lead">No merged PRs yet.</p>`}</div>
+<div><h2>Waiting for a review</h2>${waiting ? `<ul class="plain">${waiting}</ul>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="lead">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</div>
+<div><h2>Reviews this week</h2><ul class="plain">
+<li>Reviewed before the merge: <b>${pctN(now.checked, now.merged)}%</b> (AI review ${pctN(now.ai, now.merged)}%, human review ${pctN(now.human, now.merged)}%)</li>
+<li>Merged in less than 10 minutes with no review: <b>${fmtN(now.fast_unchecked)}</b></li>
+${now.risky ? `<li>Risky PRs (${esc(s.risky.join(", "))}) with a human review: <b>${fmtN(now.risky_human)} of ${fmtN(now.risky)}</b></li>` : ""}
+${found.length ? `<li>Reviews that found something: ${found.map(([k, n]) => `<b>${esc(k)}</b> (${fmtN(n)})`).join(", ")}</li>` : ""}
+</ul></div>
 </div>
-<p class="lead">A check is an AI review or a review by another person before the merge. Risky PRs change ${esc(s.risky.join(", "))}. This page shows no count of PRs or reviews for each person.</p>`;
+<p class="lead">Lines per PR leave out generated files. "Wait for the first review" counts the PRs that got a review (AI or human) before the merge.</p>`;
   return layout(title, body, { refresh: 900, wide: true, noindex: true });
 }

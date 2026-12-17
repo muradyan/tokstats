@@ -1,13 +1,11 @@
-// Teams: a weekly summary of the merged PRs of one GitHub organization that
-// installed the tokstats.dev GitHub App. An admin of the organization sets it
-// up (`tokstats team setup ORG`); the Worker posts it to a Slack channel every
-// Monday. The summary rewards the behavior that the team wants:
-// - an independent check before the merge (an AI review or a human review);
-// - a human review on risky PRs (database, auth, infrastructure);
-// - recognition, not a rank: reviews that found something, and people whose
-//   PRs all had a check.
-// There is no count of PRs or reviews for each person, because people can game
-// these counts.
+// Teams: a weekly summary of the PRs of one GitHub organization that installed
+// the tokstats.dev GitHub App. An admin of the organization sets it up
+// (`tokstats team setup ORG`); the Worker posts it to a Slack channel every
+// Monday, and a secret link shows it on an office screen. It shows the flow
+// week over week: opened and merged PRs, the wait for the first review, the
+// time to merge, merged PRs for each person (with the size of their PRs), the
+// most active repos, the PRs that wait for a review, and the review coverage
+// (an AI review or a human review before the merge).
 
 import { prSize } from "./layers";
 
@@ -109,7 +107,9 @@ const PR_FIELDS = `number url repository { nameWithOwner } author { login __type
   reviews(first: 50) { nodes { author { login __typename } state submittedAt body comments { totalCount } } }
   comments(first: 50) { nodes { author { login __typename } createdAt body } }`;
 
-export const MERGED_QUERY = `query($q: String!, $after: String) { search(type: ISSUE, query: $q, first: 50, after: $after) {
+// 25 PRs for each page: with 50, GitHub sometimes answers 504 (time-out) for a
+// large organization, because each PR brings its files, reviews and comments.
+export const MERGED_QUERY = `query($q: String!, $after: String) { search(type: ISSUE, query: $q, first: 25, after: $after) {
   issueCount pageInfo { hasNextPage endCursor }
   nodes { ... on PullRequest { ${PR_FIELDS} files(first: 100) { nodes { path additions deletions } } } } } }`;
 
@@ -122,7 +122,7 @@ async function search(gql: Gql, q: string): Promise<{ count: number; prs: GhPr[]
   const prs: GhPr[] = [];
   let after: string | null = null;
   let count = 0;
-  for (let page = 0; page < 20; page++) {
+  for (let page = 0; page < 40; page++) {
     const d = await gql(MERGED_QUERY, { q, after });
     count = d.search.issueCount;
     prs.push(...(d.search.nodes as GhPr[]).filter((p) => p && p.number));
@@ -165,6 +165,15 @@ export async function openPrs(gql: Gql, org: string, now = Date.now()): Promise<
   return { prs, stale: c.search.issueCount ?? 0 };
 }
 
+// The summary of one week: the merged PRs, and the count of opened PRs.
+export async function computeWeek(gql: Gql, org: string, week: string, s: TeamSettings): Promise<TeamWeek> {
+  const w = summarizeWeek(week, await mergedPrs(gql, org, week), s);
+  const last = new Date(Date.parse(addWeeks(week, 1) + "T00:00:00Z") - DAY).toISOString().slice(0, 10);
+  const c = await gql(COUNT_QUERY, { q: `org:${org} is:pr created:${week}..${last}` });
+  w.opened = c.search.issueCount ?? null;
+  return w;
+}
+
 // ---------------------------------------------------------------- one PR
 
 const isBot = (a: Actor | null | undefined) => !a || a.__typename === "Bot" || /\[bot\]$/.test(a.login);
@@ -178,6 +187,7 @@ export interface PrCheck {
   ai: boolean; // an AI review before the merge
   human: boolean; // a review by another person before the merge
   found: string[]; // other people whose review found something
+  first: number | null; // the time of the first review (AI or human), ms
 }
 
 // The checks of a PR before `until` (the merge, or now for an open PR).
@@ -191,23 +201,33 @@ export function prCheck(pr: GhPr, s: TeamSettings, until: number): PrCheck {
     (bots.has(who) || marker.test(firstLine(body))) && !(ignore && ignore.test((body ?? "").slice(0, 1000)));
   let ai = false;
   let human = false;
+  let first: number | null = null;
+  const seen = (t: string | null) => {
+    const x = t ? Date.parse(t) : NaN;
+    if (Number.isFinite(x) && (first === null || x < first)) first = x;
+  };
   const found = new Set<string>();
   for (const r of pr.reviews?.nodes ?? []) {
     if (r.state === "PENDING" || !before(r.submittedAt)) continue;
     const who = lc(r.author?.login);
     if (isAi(who, r.body)) {
       ai = true;
+      seen(r.submittedAt);
       continue;
     }
     if (isBot(r.author) || !who || who === author) continue;
     human = true;
+    seen(r.submittedAt);
     if (r.state === "CHANGES_REQUESTED" || (r.comments?.totalCount ?? 0) > 0) found.add(r.author!.login);
   }
   for (const c of pr.comments?.nodes ?? []) {
     if (!before(c.createdAt)) continue;
-    if (isAi(lc(c.author?.login), c.body)) ai = true;
+    if (isAi(lc(c.author?.login), c.body)) {
+      ai = true;
+      seen(c.createdAt);
+    }
   }
-  return { ai, human, found: [...found] };
+  return { ai, human, found: [...found], first };
 }
 
 // ---------------------------------------------------------------- the week
@@ -215,20 +235,23 @@ export function prCheck(pr: GhPr, s: TeamSettings, until: number): PrCheck {
 export interface TeamWeek {
   week: string; // Monday, YYYY-MM-DD (UTC)
   merged: number; // merged PRs by people (bots left out)
+  opened?: number | null; // PRs opened in the week (all authors, also bots)
   bot_prs: number;
   repos: number;
   people: number;
-  checked: number; // an AI review or a human review before the merge
+  checked: number; // reviewed before the merge: an AI review or a human review
   ai: number;
   human: number;
   risky: number;
   risky_human: number;
   fast_unchecked: number; // merged in less than 10 minutes, with no check
-  hours_median: number | null;
+  hours_median: number | null; // open to merge
   hours_p90: number | null;
+  wait_median?: number | null; // hours from open to the first review (reviewed PRs only)
+  wait_p90?: number | null;
   lines_median: number | null;
   by_repo: [string, number, number][]; // repo, merged, checked
-  by_author: Record<string, [number, number]>; // login: merged, checked
+  by_author: Record<string, [number, number, number?]>; // login: merged, checked, lines (sum)
   found: Record<string, number>; // reviewer: PRs where the review found something
 }
 
@@ -247,13 +270,14 @@ export function summarizeWeek(week: string, prs: GhPr[], s: TeamSettings): TeamW
   const risky = new Set(s.risky);
   const seen = new Set<string>();
   const repo = new Map<string, [number, number]>();
-  const byAuthor: Record<string, [number, number]> = {};
+  const byAuthor: Record<string, [number, number, number?]> = {};
   const found: Record<string, number> = {};
   const hours: number[] = [];
+  const waits: number[] = [];
   const lines: number[] = [];
   const w: TeamWeek = {
-    week, merged: 0, bot_prs: 0, repos: 0, people: 0, checked: 0, ai: 0, human: 0, risky: 0, risky_human: 0,
-    fast_unchecked: 0, hours_median: null, hours_p90: null, lines_median: null, by_repo: [], by_author: byAuthor, found,
+    week, merged: 0, opened: null, bot_prs: 0, repos: 0, people: 0, checked: 0, ai: 0, human: 0, risky: 0, risky_human: 0,
+    fast_unchecked: 0, hours_median: null, hours_p90: null, wait_median: null, wait_p90: null, lines_median: null, by_repo: [], by_author: byAuthor, found,
   };
   for (const pr of prs) {
     if (!pr.mergedAt || seen.has(pr.url)) continue;
@@ -280,9 +304,11 @@ export function summarizeWeek(week: string, prs: GhPr[], s: TeamSettings): TeamW
     lines.push(size.additions + size.deletions);
     const r = repo.get(pr.repository.nameWithOwner) ?? [0, 0];
     repo.set(pr.repository.nameWithOwner, [r[0] + 1, r[1] + (ok ? 1 : 0)]);
-    const a = (byAuthor[pr.author!.login] ??= [0, 0]);
+    const a = (byAuthor[pr.author!.login] ??= [0, 0, 0]);
     a[0] += 1;
     if (ok) a[1] += 1;
+    a[2] = (a[2] ?? 0) + size.additions + size.deletions;
+    if (c.first !== null) waits.push(Math.max(0, (c.first - Date.parse(pr.createdAt)) / 3600_000));
     for (const f of c.found) found[f] = (found[f] ?? 0) + 1;
   }
   w.repos = repo.size;
@@ -290,6 +316,8 @@ export function summarizeWeek(week: string, prs: GhPr[], s: TeamSettings): TeamW
   w.by_repo = [...repo].map(([k, v]) => [k, v[0], v[1]] as [string, number, number]).sort((a, b) => b[1] - a[1]);
   w.hours_median = round1(quantile(hours, 0.5));
   w.hours_p90 = round1(quantile(hours, 0.9));
+  w.wait_median = round1(quantile(waits, 0.5));
+  w.wait_p90 = round1(quantile(waits, 0.9));
   w.lines_median = quantile(lines, 0.5);
   return w;
 }
@@ -309,16 +337,23 @@ export interface Waiting {
 // counted (`stale`): they are usually abandoned, and they would fill the list.
 export const STALE_DAYS = 30;
 
-export function waitingList(prs: GhPr[], s: TeamSettings, now: number, max = 5, staleCount?: number): { list: Waiting[]; stale: number } {
+export function waitingList(
+  prs: GhPr[],
+  s: TeamSettings,
+  now: number,
+  max = 5,
+  staleCount?: number,
+): { list: Waiting[]; total: number; stale: number } {
   const open = prs.filter((p) => !isBot(p.author));
   const age = (p: GhPr) => now - Date.parse(p.createdAt);
-  const list = open
+  const all = open
     .filter((p) => age(p) > DAY && age(p) <= STALE_DAYS * DAY)
     .filter((p) => {
       const c = prCheck(p, s, now);
       return !c.ai && !c.human;
     })
-    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const list = all
     .slice(0, max)
     .map((p) => ({
       url: p.url,
@@ -329,7 +364,7 @@ export function waitingList(prs: GhPr[], s: TeamSettings, now: number, max = 5, 
         .map((r) => r.requestedReviewer?.login ?? r.requestedReviewer?.name)
         .filter((x): x is string => !!x),
     }));
-  return { list, stale: staleCount ?? open.filter((p) => age(p) > STALE_DAYS * DAY).length };
+  return { list, total: all.length, stale: staleCount ?? open.filter((p) => age(p) > STALE_DAYS * DAY).length };
 }
 
 // ---------------------------------------------------------------- the Slack post
@@ -355,67 +390,110 @@ export function dayName(week: string): string {
   return new Date(week + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-// People whose merged PRs all had a check, for `n` weeks in a row up to `w`.
-function streak(login: string, w: TeamWeek, before: TeamWeek[]): number {
-  let n = 0;
-  for (const x of [w, ...before]) {
-    const a = x.by_author[login];
-    if (!a || a[0] === 0 || a[1] < a[0]) break;
-    n += 1;
+export function shortDay(week: string): string {
+  return new Date(week + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+}
+
+// "(last week 259, +27%)": the change against the week before.
+export function versus(now: number | null | undefined, prev: number | null | undefined, label = "last week"): string {
+  if (prev === null || prev === undefined) return "";
+  if (!prev || now === null || now === undefined) return ` (${label} ${prev})`;
+  const d = Math.round((100 * (now - prev)) / prev);
+  return ` (${label} ${prev}, ${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d)}%)`;
+}
+
+export interface PersonRow {
+  login: string;
+  now: number; // merged PRs in the week
+  prev: number; // merged PRs in the week before
+  lines_per_pr: number | null; // over the two weeks, without generated files
+}
+
+// Merged PRs for each person in two weeks, most first. The size next to the
+// count shows when a large count comes from very small PRs.
+export function people(cur: TeamWeek, prev?: TeamWeek): PersonRow[] {
+  const logins = new Set([...Object.keys(cur.by_author), ...Object.keys(prev?.by_author ?? {})]);
+  return [...logins]
+    .map((login) => {
+      const a = cur.by_author[login] ?? [0, 0, 0];
+      const b = prev?.by_author[login] ?? [0, 0, 0];
+      const n = a[0] + b[0];
+      const lines = (a[2] ?? 0) + (b[2] ?? 0);
+      return { login, now: a[0], prev: b[0], lines_per_pr: n && (a[2] !== undefined || b[2] !== undefined) ? Math.round(lines / n) : null };
+    })
+    .sort((x, y) => y.now + y.prev - (x.now + x.prev) || y.now - x.now || x.login.localeCompare(y.login));
+}
+
+export interface RepoRow {
+  repo: string;
+  now: number;
+  prev: number;
+}
+
+// The repos with the most merged PRs in two weeks.
+export function activeRepos(cur: TeamWeek, prev?: TeamWeek): RepoRow[] {
+  const m = new Map<string, RepoRow>();
+  const name = (r: string) => r.split("/")[1] ?? r;
+  for (const [r, n] of cur.by_repo) m.set(name(r), { repo: name(r), now: n, prev: 0 });
+  for (const [r, n] of prev?.by_repo ?? []) {
+    const x = m.get(name(r)) ?? { repo: name(r), now: 0, prev: 0 };
+    x.prev = n;
+    m.set(name(r), x);
   }
-  return n;
+  return [...m.values()].sort((x, y) => y.now + y.prev - (x.now + x.prev) || y.now - x.now || x.repo.localeCompare(y.repo));
 }
 
-export interface Recognition {
-  found: [string, number][]; // reviewer, PRs where the review found something
-  all_checked: { login: string; prs: number; weeks: number }[]; // 3 or more PRs, all checked
-  repos: string[]; // 5 or more PRs, all checked
+export function reviewersWhoFound(w: TeamWeek): [string, number][] {
+  return Object.entries(w.found).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
-// Recognition, not a rank: the lists are sorted, but the page and the post
-// show no place numbers and no counts of PRs or reviews against each other.
-export function recognition(w: TeamWeek, before: TeamWeek[]): Recognition {
-  return {
-    found: Object.entries(w.found).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
-    all_checked: Object.entries(w.by_author)
-      .filter(([, [m, c]]) => m >= 3 && c === m)
-      .map(([login, [prs]]) => ({ login, prs, weeks: streak(login, w, before) }))
-      .sort((a, b) => b.weeks - a.weeks || b.prs - a.prs || a.login.localeCompare(b.login)),
-    repos: w.by_repo.filter(([, m, c]) => m >= 5 && c === m).map(([r]) => r.split("/")[1] ?? r),
-  };
-}
-
-// The text of the weekly post (Slack mrkdwn). `before`: the earlier weeks, the
-// newest first, for the 4-week median and the streaks.
+// The text of the weekly post (Slack mrkdwn) for the full week `w`. `before`:
+// the earlier weeks, the newest first.
 export function slackText(
   org: string,
   w: TeamWeek,
   before: TeamWeek[],
-  waiting: { list: Waiting[]; stale: number },
+  waiting: { list: Waiting[]; stale: number; total?: number },
   s: TeamSettings,
   pageUrl?: string,
 ): string[] {
+  const p = before[0];
   const out: string[] = [];
-  const base = median(before.slice(0, 4).filter((x) => x.merged).map((x) => pct(x.checked, x.merged)));
-  const cov = pct(w.checked, w.merged);
-  const trend = base === null ? "" : ` (the 4-week median is ${Math.round(base)}%)`;
+  const opened = w.opened ?? null;
   out.push(
     `*${esc(org)} · the week of ${dayName(w.week)}*\n` +
-      `*Checked before the merge: ${cov}%* of ${w.merged} merged PRs${trend}\n` +
-      `AI review: ${pct(w.ai, w.merged)}% · human review: ${pct(w.human, w.merged)}%\n` +
-      (w.risky ? `Risky PRs (${s.risky.join(", ")}) with a human review: ${w.risky_human} of ${w.risky}\n` : "") +
-      `Merged in less than 10 minutes with no check: ${w.fast_unchecked}`,
+      `*Merged:* ${w.merged} PRs${versus(w.merged, p?.merged, "the week before")}` +
+      (opened !== null ? ` · *opened:* ${opened}${versus(opened, p?.opened, "the week before")}` : "") +
+      ` · ${w.repos} repos, ${w.people} people` +
+      (w.bot_prs ? ` (and ${w.bot_prs} PRs from bots)` : "") +
+      "\n" +
+      `*Wait for the first review:* median ${dur(w.wait_median ?? null)}, p90 ${dur(w.wait_p90 ?? null)}` +
+      (p && p.wait_median !== undefined ? ` (the week before: median ${dur(p.wait_median ?? null)})` : "") +
+      "\n" +
+      `*Open to merge:* median ${dur(w.hours_median)}, p90 ${dur(w.hours_p90)}` +
+      (p ? ` (the week before: median ${dur(p.hours_median)})` : "") +
+      (w.lines_median !== null ? ` · median size ${Math.round(w.lines_median)} lines` : "") +
+      "\n" +
+      `*Reviewed before the merge:* ${pct(w.checked, w.merged)}% (AI review ${pct(w.ai, w.merged)}%, human review ${pct(w.human, w.merged)}%)` +
+      (p ? ` · the week before ${pct(p.checked, p.merged)}%` : "") +
+      ` · merged in less than 10 minutes with no review: ${w.fast_unchecked}` +
+      (w.risky ? ` · risky PRs (${s.risky.join(", ")}) with a human review: ${w.risky_human} of ${w.risky}` : ""),
   );
-  out.push(
-    `*Flow:* ${w.merged} PRs merged in ${w.repos} repos by ${w.people} people` +
-      (w.bot_prs ? ` (and ${w.bot_prs} from bots)` : "") +
-      ` · open to merge: median ${dur(w.hours_median)}, p90 ${dur(w.hours_p90)}` +
-      (w.lines_median !== null ? ` · median size ${Math.round(w.lines_median)} lines` : ""),
-  );
+  const ppl = people(w, p).slice(0, 15);
+  if (ppl.length) {
+    out.push(
+      `*Merged PRs by person* (${shortDay(w.week)} week · ${p ? shortDay(p.week) + " week" : "the week before"} · lines per PR):\n` +
+        ppl.map((x) => `• ${esc(x.login)}: ${x.now} · ${x.prev}${x.lines_per_pr !== null ? ` · ${x.lines_per_pr}` : ""}`).join("\n"),
+    );
+  }
+  const repos = activeRepos(w, p).slice(0, 8);
+  if (repos.length) {
+    out.push(`*Most active repos* (merged PRs, ${shortDay(w.week)} week · the week before):\n` + repos.map((r) => `• ${esc(r.repo)}: ${r.now} · ${r.prev}`).join("\n"));
+  }
   const stale = waiting.stale ? `${waiting.stale} open PRs are older than ${STALE_DAYS} days. Close the ones that nobody needs.` : "";
   if (waiting.list.length) {
     out.push(
-      "*Waiting for a check* (open for more than 1 day, no review yet):\n" +
+      "*Waiting for a review* (open for more than 1 day, no review yet):\n" +
         waiting.list
           .map((x) => `• <${esc(x.url)}|${esc(x.repo)}#${x.number}> ${x.days} day${x.days === 1 ? "" : "s"}` + (x.waits_for.length ? `, waits for ${esc(x.waits_for.join(", "))}` : ""))
           .join("\n") +
@@ -424,16 +502,8 @@ export function slackText(
   } else if (stale) {
     out.push(stale);
   }
-  const thanks: string[] = [];
-  const r = recognition(w, before);
-  if (r.found.length) {
-    thanks.push(`Reviews that found something (changes requested or review comments): ${r.found.map(([k, n]) => `${esc(k)} (${n})`).join(", ")}`);
-  }
-  if (r.all_checked.length) {
-    thanks.push(`All PRs checked (3 or more PRs): ${r.all_checked.map((x) => `${esc(x.login)} (${x.prs} PRs${x.weeks > 1 ? `, ${x.weeks} weeks in a row` : ""})`).join(", ")}`);
-  }
-  if (r.repos.length) thanks.push(`Repos with all PRs checked (5 or more PRs): ${esc(r.repos.slice(0, 8).join(", "))}`);
-  if (thanks.length) out.push("*Thanks*\n" + thanks.map((t) => "• " + t).join("\n"));
+  const found = reviewersWhoFound(w);
+  if (found.length) out.push(`*Thanks* for reviews that found something (changes requested or review comments): ${found.map(([k, n]) => `${esc(k)} (${n})`).join(", ")}`);
   if (pageUrl) out.push(`<${esc(pageUrl)}|More on tokstats.dev>`);
   return out;
 }

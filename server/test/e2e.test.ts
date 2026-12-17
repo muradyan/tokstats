@@ -468,17 +468,19 @@ describe("tokstats.dev", () => {
     const pre = await api("POST", "/api/teams/acme/preview", undefined, token);
     expect(pre.status).toBe(200);
     expect(pre.body.week).toBe(lastWeek);
-    expect(pre.body.text).toContain("*Checked before the merge: 67%* of 3 merged PRs");
-    expect(pre.body.text).toContain("Risky PRs (database, auth, infrastructure) with a human review: 1 of 1");
-    expect(pre.body.text).toContain("Merged in less than 10 minutes with no check: 1");
+    expect(pre.body.text).toContain("*Merged:* 3 PRs");
+    expect(pre.body.text).toContain("*Reviewed before the merge:* 67%");
+    expect(pre.body.text).toContain("risky PRs (database, auth, infrastructure) with a human review: 1 of 1");
+    expect(pre.body.text).toContain("merged in less than 10 minutes with no review: 1");
+    expect(pre.body.text).toContain("• dev: 2 · 0");
     expect(pre.body.text).toContain("|api#9> 3 days, waits for dev");
-    expect(pre.body.text).toContain("Reviews that found something (changes requested or review comments): rev1 (1)");
+    expect(pre.body.text).toContain("reviews that found something (changes requested or review comments): rev1 (1)");
     expect(slackPosts.length).toBe(0);
 
     const post = await api("POST", "/api/teams/acme/post", undefined, token);
     expect(post.status).toBe(200);
     expect(slackPosts.length).toBe(1);
-    expect(slackPosts[0].blocks[0].text.text).toContain("Checked before the merge: 67%");
+    expect(slackPosts[0].blocks[0].text.text).toContain("*Merged:* 3 PRs");
     expect((await api("GET", "/api/teams/acme", undefined, token)).body.last_post_week).toBe(lastWeek);
 
     // The screen: a secret link that only the newest key opens.
@@ -491,7 +493,7 @@ describe("tokstats.dev", () => {
     expect(page.status).toBe(200);
     expect(page.headers.get("Cache-Control")).toBe("private, no-store");
     const text = await page.text();
-    expect(text).toContain("acme · PR checks");
+    expect(text).toContain("acme · PRs");
     expect(text).toContain("api#9");
     expect(text).toContain("4 open PRs are older than 30 days");
     expect((await fetch(local(sc.body.url) + "x")).status).toBe(404);

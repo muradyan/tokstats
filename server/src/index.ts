@@ -31,12 +31,11 @@ import {
   TeamWeek,
   addWeeks,
   checkSettings,
-  mergedPrs,
+  computeWeek,
   openPrs,
   slackPayload,
   slackText,
   storedSettings,
-  summarizeWeek,
   waitingList,
   weekOf,
 } from "./team";
@@ -755,7 +754,7 @@ async function teamPost(env: Env, t: TeamRow, week: string, backfill: number): P
     env.DB.prepare("INSERT OR REPLACE INTO team_weeks (org, week, data, computed) VALUES (?, ?, ?, ?)")
       .bind(t.org, w.week, JSON.stringify(w), Date.now())
       .run();
-  const w = summarizeWeek(week, await mergedPrs(gql, t.login, week), s);
+  const w = await computeWeek(gql, t.login, week, s);
   await store(w);
   const before: TeamWeek[] = [];
   for (let i = 1; i <= 4; i++) {
@@ -763,7 +762,7 @@ async function teamPost(env: Env, t: TeamRow, week: string, backfill: number): P
     let x = await storedWeek(env, t.org, wk);
     if (!x && backfill > 0) {
       backfill -= 1;
-      x = summarizeWeek(wk, await mergedPrs(gql, t.login, wk), s);
+      x = await computeWeek(gql, t.login, wk, s);
       await store(x);
     }
     if (x) before.push(x);
@@ -811,16 +810,16 @@ async function refreshLive(env: Env, t: TeamRow, backfill: number, now = Date.no
       .bind(t.org, w.week, JSON.stringify(w), Date.now())
       .run();
   const week = weekOf(now);
-  await store(summarizeWeek(week, await mergedPrs(gql, t.login, week), s));
+  await store(await computeWeek(gql, t.login, week, s));
   const o = await openPrs(gql, t.login, now);
   const open = waitingList(o.prs, s, now, 10, o.stale);
-  const live: TeamLive = { computed: now, waiting: open.list, stale: open.stale };
+  const live: TeamLive = { computed: now, waiting: open.list, total: open.total, stale: open.stale };
   await env.DB.prepare("UPDATE teams SET live = ? WHERE org = ?").bind(JSON.stringify(live), t.org).run();
   for (let i = 1; i <= 8 && backfill > 0; i++) {
     const wk = addWeeks(week, -i);
     if (await storedWeek(env, t.org, wk)) continue;
     backfill -= 1;
-    await store(summarizeWeek(wk, await mergedPrs(gql, t.login, wk), s));
+    await store(await computeWeek(gql, t.login, wk, s));
   }
 }
 

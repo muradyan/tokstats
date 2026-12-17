@@ -7,6 +7,7 @@ import { isGenerated, layersOf, prSize } from "../src/layers";
 import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 import { teamScreenPage } from "../src/page";
+import type { TeamWeek } from "../src/team";
 import { BadSettings, DEFAULT_SETTINGS, GhPr, storedSettings, addWeeks, checkSettings, prCheck, slackPayload, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
@@ -316,11 +317,11 @@ describe("teams", () => {
   it("counts AI reviews by marker or bot, and human reviews before the merge only", () => {
     const merged = Date.parse("2026-12-08T10:00:00Z");
     const marker = teamPr(1, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:30:00Z", body: "## AI review (independent agent)\nok" }] } });
-    expect(prCheck(marker, s, merged)).toEqual({ ai: true, human: false, found: [] });
+    expect(prCheck(marker, s, merged)).toEqual({ ai: true, human: false, found: [], first: Date.parse("2026-12-08T09:30:00Z") });
     const late = teamPr(2, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T11:00:00Z", body: "AI review: fine" }] } });
     expect(prCheck(late, s, merged).ai).toBe(false);
     const bot = teamPr(3, { reviews: { nodes: [{ author: { login: "coderabbitai", __typename: "Bot" }, state: "COMMENTED", submittedAt: "2026-12-08T09:10:00Z", body: "Walkthrough" }] } });
-    expect(prCheck(bot, s, merged)).toEqual({ ai: true, human: false, found: [] });
+    expect(prCheck(bot, s, merged)).toMatchObject({ ai: true, human: false, found: [] });
     const human = teamPr(4, {
       reviews: { nodes: [
         { author: { login: "ann" }, state: "COMMENTED", submittedAt: "2026-12-08T09:10:00Z", body: "self" },
@@ -329,10 +330,11 @@ describe("teams", () => {
         { author: { login: "dan" }, state: "PENDING", submittedAt: null, body: "" },
       ] },
     });
-    expect(prCheck(human, s, merged)).toEqual({ ai: false, human: true, found: ["bob"] });
+    // the first review: bob at 09:20 (the author's own comment at 09:10 does not count)
+    expect(prCheck(human, s, merged)).toEqual({ ai: false, human: true, found: ["bob"], first: Date.parse("2026-12-08T09:20:00Z") });
   });
 
-  it("sums a week without PR counts for each person in the text", () => {
+  it("sums a week, and writes the flow week over week in the post", () => {
     const prs = [
       teamPr(1, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review: approve" }] } }),
       teamPr(2, { createdAt: "2026-12-08T08:00:00Z", files: { nodes: [{ path: "db/migrations/1.sql", additions: 40, deletions: 10 }] },
@@ -347,19 +349,25 @@ describe("teams", () => {
     ];
     const w = summarizeWeek("2026-12-07", prs, s);
     expect(w).toMatchObject({ merged: 6, bot_prs: 1, repos: 2, people: 2, checked: 5, ai: 4, human: 1, risky: 2, risky_human: 1, fast_unchecked: 1 });
-    expect(w.by_author).toEqual({ ann: [5, 4], bob: [1, 1] });
+    expect(w.by_author).toEqual({ ann: [5, 4, 250], bob: [1, 1, 50] });
+    // wait for the first review: 1 min (PRs 1, 4, 5, 7) and 30 min (PR 2)
+    expect(w.wait_median).toBe(0);
+    expect(w.wait_p90).toBe(0.3);
     expect(w.found).toEqual({ bob: 1 });
 
-    const prev = { ...w, week: "2026-11-30", checked: 3, by_author: { ann: [2, 2], bob: [3, 3] } as Record<string, [number, number]> };
-    const text = slackText("acme", { ...w, by_author: { ann: [5, 4], bob: [3, 3] } }, [prev], { list: [
+    const prev = { ...w, week: "2026-11-30", merged: 4, opened: 5, checked: 3, wait_median: 2, hours_median: 3,
+      by_repo: [["acme/api", 3, 3], ["acme/old", 1, 1]] as [string, number, number][], by_author: { ann: [2, 2, 100], cid: [2, 1, 20] } as TeamWeek["by_author"] };
+    const text = slackText("acme", { ...w, opened: 8 }, [prev], { list: [
       { url: "https://github.com/acme/api/pull/9", repo: "api", number: 9, days: 3, waits_for: ["cid"] },
     ], stale: 2 }, s).join("\n\n");
-    expect(text).toContain("*Checked before the merge: 83%* of 6 merged PRs (the 4-week median is 50%)");
-    expect(text).toContain("Risky PRs (database, auth, infrastructure) with a human review: 1 of 2");
+    expect(text).toContain("*Merged:* 6 PRs (the week before 4, +50%) · *opened:* 8 (the week before 5, +60%) · 2 repos, 2 people (and 1 PRs from bots)");
+    expect(text).toContain("*Wait for the first review:* median 0 min, p90 18 min (the week before: median 2 h)");
+    expect(text).toContain("*Reviewed before the merge:* 83% (AI review 67%, human review 17%) · the week before 75%");
+    expect(text).toContain("risky PRs (database, auth, infrastructure) with a human review: 1 of 2");
+    expect(text).toContain("*Merged PRs by person* (7 Dec week · 30 Nov week · lines per PR):\n• ann: 5 · 2 · 50\n• cid: 0 · 2 · 10\n• bob: 1 · 0 · 50");
+    expect(text).toContain("*Most active repos* (merged PRs, 7 Dec week · the week before):\n• api: 5 · 3\n• web: 1 · 0\n• old: 0 · 1");
     expect(text).toContain("<https://github.com/acme/api/pull/9|api#9> 3 days, waits for cid");
-    expect(text).toContain("Reviews that found something (changes requested or review comments): bob (1)");
-    expect(text).toContain("All PRs checked (3 or more PRs): bob (3 PRs, 2 weeks in a row)");
-    expect(text).not.toContain("ann (");
+    expect(text).toContain("*Thanks* for reviews that found something (changes requested or review comments): bob (1)");
     expect(text).toContain("2 open PRs are older than 30 days.");
     const payload = slackPayload(slackText("acme", w, [], { list: [], stale: 0 }, s)) as any;
     expect(payload.blocks[0].type).toBe("section");
@@ -378,22 +386,26 @@ describe("teams", () => {
     expect(storedSettings(JSON.stringify(old)).ai_ignore).toBe(ai_ignore);
   });
 
-  it("renders the screen page without counts for each person", () => {
-    const w = summarizeWeek("2026-12-14", [
+  it("renders the screen page: this week, week over week, people, repos, waiting", () => {
+    const w = { ...summarizeWeek("2026-12-14", [
       teamPr(1, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review" }] } }),
       teamPr(2, { reviews: { nodes: [{ author: { login: "bob" }, state: "CHANGES_REQUESTED", submittedAt: "2026-12-08T09:02:00Z", body: "" }] } }),
-      teamPr(3, { comments: { nodes: [{ author: { login: "ann" }, createdAt: "2026-12-08T09:01:00Z", body: "AI review" }] } }),
-    ], s);
-    const lastWeek = { ...w, week: "2026-12-07", merged: 10, checked: 5 };
+      teamPr(3, { author: { login: "<eve>", __typename: "User" } }),
+    ], s), opened: 7 };
+    const lastWeek = { ...w, week: "2026-12-07", merged: 10, opened: 12, wait_median: 5, by_author: { ann: [4, 4, 400] } as TeamWeek["by_author"] };
     const html = teamScreenPage("acme", s, w, [w, lastWeek], { computed: Date.parse("2026-12-17T10:00:00Z"), waiting: [
       { url: "https://github.com/acme/api/pull/9", repo: "api", number: 9, days: 2, waits_for: ["<cid>"] },
-    ], stale: 4 });
-    expect(html).toContain("<h1>acme · PR checks</h1>");
+    ], total: 3, stale: 4 });
+    expect(html).toContain("<h1>acme · PRs</h1>");
     expect(html).toContain("updated 10:00 UTC");
-    expect(html).toContain(">100%<");
-    expect(html).toContain("last week 50%");
-    expect(html).toContain("<b>bob</b>: a review found something in 1 PR");
-    expect(html).toContain("<b>ann</b>: all 3 PRs checked");
+    expect(html).toContain("last week 10");
+    expect(html).toContain("last week 12");
+    expect(html).toContain("median · last week 5 h");
+    expect(html).toContain(">3</div><div class=\"sub\">the oldest: 2 days");
+    expect(html).toContain("<td>this week (so far)</td><td class=\"n\">7</td><td class=\"n\">3</td>");
+    expect(html).toContain("<td>ann</td><td class=\"n\">2</td><td class=\"n\">4</td>");
+    expect(html).toContain("<td>&lt;eve&gt;</td>");
+    expect(html).toContain("<b>bob</b> (1)");
     expect(html).toContain("waits for &lt;cid&gt;");
     expect(html).toContain("4 open PRs are older than 30 days");
     expect(html).toContain('http-equiv="refresh" content="900"');
