@@ -555,3 +555,11 @@ export function slackPayload(parts: string[]): unknown {
     blocks: parts.map((p) => ({ type: "section", text: { type: "mrkdwn", text: p.slice(0, 2900) } })),
   };
 }
+
+// A Worker for one team (TEAM_HOME, for a team on its own domain): / is the team
+// page, and /t/ORG goes to /. The secret screen link /t/ORG/KEY stays.
+export function teamHome(org: string | undefined, path: string): "page" | "redirect" | null {
+  if (!org) return null;
+  if (path === "/") return "page";
+  return path.toLowerCase() === `/t/${org.toLowerCase()}` ? "redirect" : null;
+}

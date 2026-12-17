@@ -423,6 +423,14 @@ webhook URLs of teams). To make your own
 GitHub App, run `python3 server/scripts/create-github-app.py <name>` and set
 `GITHUB_APP_SLUG` in `wrangler.toml`.
 
+A team page can also have its own Worker and domain: set the variable
+`TEAM_HOME` to the organization, and the Worker shows only that team page, at
+`/` (members of the organization sign in with GitHub, as on `/t/ORG`). Give it
+its own `wrangler.toml` (its own `name`, D1 database and `custom_domain` route;
+`main` points to `src/index.ts`), deploy with `wrangler deploy --config
+<that file>`, set the same secrets, and add
+`https://<domain>/auth/github/callback` to the callback URLs of the GitHub App.
+
 ## License
 
 MIT

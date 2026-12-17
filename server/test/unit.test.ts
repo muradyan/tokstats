@@ -8,7 +8,7 @@ import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
 import { teamScreenPage } from "../src/page";
 import type { TeamWeek } from "../src/team";
-import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, storedSettings, weekRange, addWeeks, checkSettings, prCheck, slackPayload, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
+import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, storedSettings, weekRange, addWeeks, checkSettings, prCheck, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
 function slots(...indexes: number[]): string {
   const b = new Uint8Array(36);
@@ -443,5 +443,20 @@ describe("teams", () => {
       [1, 2, []],
     ]);
     expect(wl.stale).toBe(1);
+  });
+});
+
+describe("teamHome", () => {
+  it("shows the one team at / and sends /t/ORG there", () => {
+    expect(teamHome("acme", "/")).toBe("page");
+    expect(teamHome("acme", "/t/acme")).toBe("redirect");
+    expect(teamHome("acme", "/t/ACME")).toBe("redirect");
+  });
+  it("keeps the other paths, and every path without TEAM_HOME", () => {
+    expect(teamHome("acme", "/t/acme/screenkey12345678901234")).toBeNull();
+    expect(teamHome("acme", "/t/other")).toBeNull();
+    expect(teamHome("acme", "/privacy")).toBeNull();
+    expect(teamHome(undefined, "/")).toBeNull();
+    expect(teamHome("", "/t/acme")).toBeNull();
   });
 });

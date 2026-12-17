@@ -39,6 +39,7 @@ import {
   slackPayload,
   slackText,
   storedSettings,
+  teamHome,
   waitingList,
   weekOf,
 } from "./team";
@@ -48,6 +49,7 @@ export interface Env extends GitHubEnv {
   SECRETS_KEY?: string; // base64, 32 bytes: encrypts the Slack webhook URLs of teams
   SLACK_WEBHOOK_PREFIX?: string; // a test sets a local mock
   HTTPS_ONLY?: string; // "0": no redirect from http to https (wrangler dev in the tests)
+  TEAM_HOME?: string; // one organization: the Worker shows only its team page, at / (a team on its own domain)
 }
 
 const LINK_TTL_MS = 10 * 60_000;
@@ -915,7 +917,7 @@ async function screenPage(env: Env, org: string, key: string): Promise<Response>
 const SESSION_COOKIE = "ts_session";
 const STATE_COOKIE = "ts_state";
 const SESSION_MS = 30 * 24 * 3600_000;
-const NEXT = /^\/t\/[A-Za-z0-9-]{1,39}$/;
+const NEXT = /^\/(t\/[A-Za-z0-9-]{1,39})?$/;
 
 function cookie(req: Request, name: string): string | null {
   for (const part of (req.headers.get("Cookie") ?? "").split(";")) {
@@ -955,11 +957,12 @@ async function isMember(env: Env, org: string, login: string): Promise<boolean> 
 }
 
 // /t/ORG: the team page for the members of the organization on GitHub.
-async function teamPage(req: Request, env: Env, org: string): Promise<Response> {
+// `self`: the path of the page (/ when the Worker has one team, see TEAM_HOME).
+async function teamPage(req: Request, env: Env, org: string, self?: string): Promise<Response> {
   const t = LOGIN.test(org) ? await teamRow(env, org) : null;
   if (!t) return html(notFoundPage(), 404);
   const v = await viewer(req, env);
-  if (!v) return redirect(`/auth/github?next=${encodeURIComponent(`/t/${t.login}`)}`);
+  if (!v) return redirect(`/auth/github?next=${encodeURIComponent(self ?? `/t/${t.login}`)}`);
   try {
     if (!(await isMember(env, t.login, v.login))) {
       return pageResponse(teamNoAccessPage(t.login, v.login, `${v.login} is not a member of ${t.login} on GitHub.`), 403);
@@ -1108,6 +1111,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   }
 
   if (method !== "GET" && method !== "HEAD") return err("method not allowed", 405);
+  const home = teamHome(env.TEAM_HOME, path);
+  if (home === "page") return teamPage(req, env, env.TEAM_HOME!, "/");
+  if (home === "redirect") return redirect("/");
   if (path === "/") return html(homePage(installUrl(env)));
   if (path === "/github/installed") return appInstalled(url, env, ctx);
   if (path === "/privacy") return html(privacyPage());
