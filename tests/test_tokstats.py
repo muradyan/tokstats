@@ -594,6 +594,10 @@ def test_team_setup_asks_for_the_webhook_only_for_a_new_team(env, monkeypatch, c
             return {"text": "*Checked before the merge: 80%*", "sent": False}
         if path.endswith("/post"):
             return {"text": "*Checked before the merge: 80%*", "sent": True}
+        if path.endswith("/refresh"):  # 1 week for each request here
+            weeks = ["2026-12-14", "2026-12-07"]
+            i = body["from"]
+            return {"org": "acme", "weeks": [weeks[i]], "next": i + 1 if i + 1 < body["weeks"] else None}
         if path.endswith("/screen"):
             return {"screen": False} if body.get("off") else {"screen": True, "url": "https://t/t/acme/k3y"}
         return {"deleted": True}
@@ -616,6 +620,8 @@ def test_team_setup_asks_for_the_webhook_only_for_a_new_team(env, monkeypatch, c
     assert [c for c in calls if c[0] == "PUT"][2][2]["slack_webhook"] is None
     assert main(["team", "screen", "acme"]) == 0
     assert "https://t/t/acme/k3y" in capsys.readouterr().out
+    assert main(["team", "refresh", "acme", "--weeks", "2"]) == 0
+    assert "Computed again: 2026-12-14, 2026-12-07" in capsys.readouterr().out
     assert main(["team", "screen", "acme", "--off"]) == 0
     assert "stopped" in capsys.readouterr().out
     assert main(["team", "remove", "acme", "--yes"]) == 0

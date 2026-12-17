@@ -355,6 +355,17 @@ def team_preview(org: str, send: bool = False) -> Dict[str, Any]:
     return _api("POST", _team_path(org, "/post" if send else "/preview"), timeout=300)
 
 
+def team_refresh(org: str, weeks: int = 9) -> List[str]:
+    """Compute the weeks again, 3 weeks for each request (the server's limit)."""
+    done: List[str] = []
+    start: Optional[int] = 0
+    while start is not None:
+        res = _api("POST", _team_path(org, "/refresh"), {"weeks": weeks, "from": start}, timeout=600)
+        done += res.get("weeks") or []
+        start = res.get("next")
+    return done
+
+
 def team_screen(org: str, off: bool = False) -> Dict[str, Any]:
     return _api("POST", _team_path(org, "/screen"), {"off": True} if off else {}, timeout=300)
 

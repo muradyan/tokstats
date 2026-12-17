@@ -367,6 +367,10 @@ def cmd_team(args) -> int:
             return 1
         _print_team(t)
         return 0
+    if args.action == "refresh":
+        print("Reading %d weeks of PRs of %s on GitHub again. This takes a few minutes..." % (args.weeks, org), file=sys.stderr)
+        print("Computed again: %s" % ", ".join(server.team_refresh(org, args.weeks)))
+        return 0
     if args.action == "screen":
         if args.off:
             server.team_screen(org, off=True)
@@ -696,9 +700,10 @@ def build_parser() -> argparse.ArgumentParser:
     cs.set_defaults(func=cmd_case)
 
     tm = sub.add_parser("team", help="a weekly Slack post about the PRs of your GitHub organization (for its admins)")
-    tm.add_argument("action", choices=["setup", "show", "preview", "post", "screen", "remove"],
+    tm.add_argument("action", choices=["setup", "show", "preview", "post", "screen", "refresh", "remove"],
                     help="setup ORG (again to change it); show ORG; preview ORG (no post); post ORG (now); "
-                         "screen ORG (a secret link to the team page, for an office screen); remove ORG")
+                         "screen ORG (a secret link to the team page, for an office screen); "
+                         "refresh ORG (compute the weeks again); remove ORG")
     tm.add_argument("org", nargs="?", metavar="ORG")
     tm.add_argument("--channel", help="setup: a label for the channel, for example '#tech'")
     tm.add_argument("--hour", type=int, help="setup: the hour (UTC) of the Monday post (default 8)")
@@ -711,6 +716,7 @@ def build_parser() -> argparse.ArgumentParser:
     tm.add_argument("--no-slack", action="store_true", help="setup: no Slack post (the screen only); removes the webhook")
     tm.add_argument("--yes", action="store_true", help="post, remove: no question")
     tm.add_argument("--off", action="store_true", help="screen: stop the screen link")
+    tm.add_argument("--weeks", type=int, default=9, help="refresh: how many weeks, this week included (default 9)")
     tm.set_defaults(func=cmd_team)
 
     ul = sub.add_parser("unlink", help="remove the link of this host to tokstats.dev")

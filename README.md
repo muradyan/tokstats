@@ -247,6 +247,8 @@ tokstats team screen my-org                    # a secret link to the team page,
 ```
 
 For the screen without a Slack post, use `tokstats team setup my-org --no-slack`.
+After a settings change, `tokstats team refresh my-org` computes the last 9
+weeks again (3 weeks for each server request).
 
 The team page is at `https://tokstats.dev/t/my-org`. It asks for a sign-in
 with GitHub, and only members of the organization can see it. It shows this week so far against last
@@ -306,7 +308,7 @@ data of the team.
 | `tokstats account` | Show what tokstats.dev has for you: hosts, days, PR checks, other logins. |
 | `tokstats case [list\|candidates\|add URL\|remove URL]` | Case studies on your page (see [Case studies on your page](#case-studies-on-your-page)). |
 | `tokstats logins [list\|add LOGIN\|remove LOGIN\|prove CODE]` | Your other GitHub accounts: their merged PRs count too (see [More than one GitHub account](#more-than-one-github-account)). |
-| `tokstats team setup\|show\|preview\|post\|screen\|remove ORG` | A weekly Slack post about the PRs of your GitHub organization, for its admins (see [A weekly team post in Slack](#a-weekly-team-post-in-slack)). |
+| `tokstats team setup\|show\|preview\|post\|screen\|refresh\|remove ORG` | A weekly Slack post about the PRs of your GitHub organization, for its admins (see [A weekly team post in Slack](#a-weekly-team-post-in-slack)). |
 | `tokstats unlink [--delete]` | Remove the link of this computer; `--delete` also deletes all your data on the server. |
 
 ## What the report counts

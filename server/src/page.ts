@@ -88,6 +88,8 @@ body.screen table.heat td.hc{border-radius:4px;min-width:2.4em}
 body.screen table.heat td.hc.cur{box-shadow:inset 0 0 0 1px var(--accent)}
 body.screen table.heat td.tot{font-weight:700;padding-left:.8vw}
 body.screen table.heat td.name{max-width:10.5em}
+body.screen table.heat td.hl{font-size:.78em;line-height:1.15;white-space:nowrap}
+body.screen .add{color:var(--fg)}body.screen .rem{color:var(--muted)}
 @media (max-width:900px){body.screen{height:auto;overflow:auto}body.screen main{height:auto}body.screen .tiles{grid-template-columns:repeat(2,1fr)}body.screen .grid{grid-template-columns:1fr}}
 `;
 
@@ -372,8 +374,9 @@ export function teamScreenPage(
       const cells = [...x.weeks].reverse()
         .map((n, i) => `<td class="n hc${i === order.length - 1 ? " cur" : ""}" style="background:color-mix(in srgb,var(--accent) ${heat(n)}%,transparent)">${n ? fmtN(n) : "·"}</td>`)
         .join("");
-      const tip = `${x.login}: ${x.total} merged PRs and ${x.lines === null ? "?" : fmtN(x.lines)} lines changed in ${four.length} weeks, ${x.lines_per_pr ?? "?"} lines per PR`;
-      return `<tr title="${esc(tip)}"><td class="name">${esc(x.login)}</td>${cells}<td class="n tot">${fmtN(x.total)}</td><td class="n hl">${x.lines === null ? "–" : compact(x.lines)}</td></tr>`;
+      const lines = x.added !== null && x.removed !== null ? `${fmtN(x.added)} lines added and ${fmtN(x.removed)} removed` : `${x.lines === null ? "?" : fmtN(x.lines)} lines changed`;
+      const tip = `${x.login}: ${x.total} merged PRs, ${lines} in ${four.length} weeks, ${x.lines_per_pr ?? "?"} lines per PR`;
+      return `<tr title="${esc(tip)}"><td class="name">${esc(x.login)}</td>${cells}<td class="n tot">${fmtN(x.total)}</td><td class="n hl">${x.added !== null && x.removed !== null ? `<span class="add">+${compact(x.added)}</span> <span class="rem">−${compact(x.removed)}</span>` : x.lines === null ? "–" : compact(x.lines)}</td></tr>`;
     })
     .join("");
   const heatHead = `<tr><th>Person</th>${order.map((w) => `<th class="n wk">${label(w)}</th>`).join("")}<th class="n">Total</th><th class="n">Lines</th></tr>`;
@@ -402,7 +405,7 @@ export function teamScreenPage(
 <div><h2>Wait for the first review</h2><div class="legend"><span>median, from open to the first AI or human review</span></div>
 <div class="cols-chart" style="height:16vh">${waitCols}</div>${axis}</div>
 <p class="note">Weeks run Monday to Sunday (UTC), weekends included.</p></section>
-<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table><p class="note">PRs count for their author. Lines: added + deleted, without generated files.</p>` : `<p class="lead">No merged PRs yet.</p>`}</section>
+<section><h2>Merged PRs by person, ${four.length} weeks</h2>${pplRows ? `<table class="heat">${heatHead}${pplRows}</table><p class="note">PRs count for their author. Lines: added and removed, without generated files; a changed line counts as one of each.</p>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Most active repos</h2>${repoRows ? `${legend2}</div><div class="hrows">${repoRows}</div>` : `<p class="lead">No merged PRs yet.</p>`}</section>
 <section><h2>Waiting for a review</h2>${waitRows ? `<div class="legend"><span>open PRs from the last 30 days with no review, oldest first</span></div><div class="hrows">${waitRows}</div>` : `<p class="lead">No open PR from the last 30 days waits for a review.</p>`}${live.stale ? `<p class="note" style="margin-top:1vh">${fmtN(live.stale)} open PRs are older than 30 days.</p>` : ""}</section>
 </div>`;

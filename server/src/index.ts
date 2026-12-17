@@ -827,6 +827,43 @@ async function refreshLive(env: Env, t: TeamRow, backfill: number, now = Date.no
   }
 }
 
+// Compute weeks again (after a settings change, or a new field in the week
+// data): weeks `from` to `from + 2` back from the current week (0 = this
+// week, which also updates the open PRs). One request reads at most 3 weeks,
+// so that it stays under the subrequest limit of one Worker request; the CLI
+// sends the next request with `next`.
+const REFRESH_STEP = 3;
+
+async function teamRefresh(req: Request, env: Env, a: Auth, org: string): Promise<Response> {
+  await teamAdmin(env, a, org);
+  const t = await teamRow(env, org);
+  if (!t) return err(`${org} has no team setup; run \`tokstats team setup ${org}\``, 404);
+  const body = await readJson(req).catch(() => ({}));
+  const n = Math.min(9, Math.max(1, Number.isInteger(body?.weeks) ? body.weeks : 9));
+  const from = Math.min(n - 1, Math.max(0, Number.isInteger(body?.from) ? body.from : 0));
+  const s = storedSettings(t.settings);
+  const token = await orgToken(env, t.login);
+  const gql = (q: string, v: Record<string, unknown>) => graphql(env, token, q, v);
+  const now = Date.now();
+  const current = weekOf(now);
+  if (from === 0) {
+    const o = await openPrs(gql, t.login, now);
+    const open = waitingList(o.prs, s, now, 10, o.stale);
+    const live: TeamLive = { computed: now, waiting: open.list, total: open.total, stale: open.stale };
+    await env.DB.prepare("UPDATE teams SET live = ? WHERE org = ?").bind(JSON.stringify(live), t.org).run();
+  }
+  const done: string[] = [];
+  for (let i = from; i < Math.min(n, from + REFRESH_STEP); i++) {
+    const w = await computeWeek(gql, t.login, addWeeks(current, -i), s);
+    await env.DB.prepare("INSERT OR REPLACE INTO team_weeks (org, week, data, computed) VALUES (?, ?, ?, ?)")
+      .bind(t.org, w.week, JSON.stringify(w), Date.now())
+      .run();
+    done.push(w.week);
+  }
+  const next = from + REFRESH_STEP < n ? from + REFRESH_STEP : null;
+  return json({ org: t.login, weeks: done, next });
+}
+
 // Make a new secret link for the screen (the old one stops), or stop it.
 async function teamScreen(req: Request, env: Env, a: Auth, org: string, origin: string): Promise<Response> {
   await teamAdmin(env, a, org);
@@ -1054,7 +1091,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (method === "POST" && path === "/api/logins") return loginsStart(req, env, a);
     const lm = /^\/api\/logins\/([^/]+)$/.exec(path);
     if (method === "DELETE" && lm) return loginsRemove(env, a, decodeURIComponent(lm[1]), ctx);
-    const tm = /^\/api\/teams\/([^/]+)(\/preview|\/post|\/screen)?$/.exec(path);
+    const tm = /^\/api\/teams\/([^/]+)(\/preview|\/post|\/screen|\/refresh)?$/.exec(path);
     if (tm) {
       const org = decodeURIComponent(tm[1]);
       return teamRoute(() => {
@@ -1062,6 +1099,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
         if (!tm[2] && method === "PUT") return putTeam(req, env, a, org);
         if (!tm[2] && method === "DELETE") return deleteTeam(env, a, org);
         if (tm[2] === "/screen" && method === "POST") return teamScreen(req, env, a, org, origin);
+        if (tm[2] === "/refresh" && method === "POST") return teamRefresh(req, env, a, org);
         if (tm[2] && method === "POST") return teamPreview(env, a, org, tm[2] === "/post");
         return Promise.resolve(err("method not allowed", 405));
       });

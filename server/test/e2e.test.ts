@@ -487,6 +487,15 @@ describe("tokstats.dev", () => {
     expect(pre.body.text).toContain("reviews that found something (changes requested or review comments): rev1 (1)");
     expect(slackPosts.length).toBe(0);
 
+    const ref = await api("POST", "/api/teams/acme/refresh", { weeks: 5 }, token);
+    expect(ref.status).toBe(200);
+    expect(ref.body.weeks).toHaveLength(3); // 3 weeks for each request
+    expect(ref.body.weeks).toContain(lastWeek);
+    expect(ref.body.next).toBe(3);
+    const ref2 = await api("POST", "/api/teams/acme/refresh", { weeks: 5, from: 3 }, token);
+    expect(ref2.body).toMatchObject({ next: null });
+    expect(ref2.body.weeks).toHaveLength(2);
+
     const post = await api("POST", "/api/teams/acme/post", undefined, token);
     expect(post.status).toBe(200);
     expect(slackPosts.length).toBe(1);
