@@ -412,8 +412,23 @@ export function teamScreenPage(
   return layout(title, body, { refresh: 900, wide: true, noindex: true, screen: true });
 }
 
-export function teamNoAccessPage(org: string, viewer: string, reason: string): string {
+// `app`: the GitHub App cannot read the organization (not installed, or a permission
+// is missing). Then another account does not help: an owner must fix the App.
+export function teamNoAccessPage(org: string, viewer: string, reason: string, app?: { installUrl: string | null }): string {
+  const next = encodeURIComponent(`/t/${org}`);
+  const help = app
+    ? `<p>Another GitHub account does not help: an owner of ${esc(org)} on GitHub must install the GitHub App${app.installUrl ? ` (<a href="${esc(app.installUrl)}">install</a>)` : ""} or accept its permissions. The page then works in about 10 minutes.</p>`
+    : `<p><a href="/auth/logout?next=${next}">Sign out</a> to sign in with another GitHub account.</p>`;
   return layout(`${org} · PRs`, `<h1>${esc(org)}</h1>
 <p class="lead">You are signed in as <b>${esc(viewer)}</b>. ${esc(reason)}</p>
-<p><a href="/auth/logout?next=${encodeURIComponent(`/t/${org}`)}">Sign out</a> and sign in with another GitHub account.</p>`, { noindex: true });
+${help}`, { noindex: true });
+}
+
+// After sign-out. GitHub keeps the browser signed in on github.com, so a new
+// sign-in at once would give the same account again without a question.
+export function signedOutPage(next: string): string {
+  return layout("Signed out", `<h1>Signed out</h1>
+<p class="lead">You are signed out of this page.</p>
+<p>GitHub keeps you signed in on github.com, so the next sign-in uses the same GitHub account. To use another account, <a href="https://github.com/logout">sign out on github.com</a> first.</p>
+<p><a href="/auth/github?next=${encodeURIComponent(next)}">Sign in with GitHub</a></p>`, { noindex: true });
 }

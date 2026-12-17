@@ -556,8 +556,11 @@ describe("tokstats.dev", () => {
     expect((await get("/t/nosuchteam", devCookie)).status).toBe(404);
     // sign out: the session stops
     r = await get("/auth/logout?next=/t/acme", devCookie);
-    expect(r.status).toBe(302);
+    expect(r.status).toBe(200);
     expect(r.headers.getSetCookie()[0]).toContain("Max-Age=0");
+    const out = await r.text();
+    expect(out).toContain("Signed out");
+    expect(out).toContain('href="/auth/github?next=%2Ft%2Facme"');
     expect((await get("/t/acme", devCookie)).status).toBe(302);
 
     // A webhook that Slack removed: a clear error.

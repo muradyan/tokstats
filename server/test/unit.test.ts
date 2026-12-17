@@ -6,7 +6,7 @@ import { appJwt, factsOf, factsQuery, prOwner, prQuery } from "../src/github";
 import { isGenerated, layersOf, prSize } from "../src/layers";
 import { computeProfile, computeWork, streaks } from "../src/profile";
 import { BadRow, checkRow } from "../src/rows";
-import { teamScreenPage } from "../src/page";
+import { signedOutPage, teamNoAccessPage, teamScreenPage } from "../src/page";
 import type { TeamWeek } from "../src/team";
 import { BadSettings, DEFAULT_SETTINGS, GhPr, compact, storedSettings, weekRange, addWeeks, checkSettings, prCheck, slackPayload, teamHome, slackText, summarizeWeek, waitingList, weekOf } from "../src/team";
 
@@ -458,5 +458,22 @@ describe("teamHome", () => {
     expect(teamHome("acme", "/privacy")).toBeNull();
     expect(teamHome(undefined, "/")).toBeNull();
     expect(teamHome("", "/t/acme")).toBeNull();
+  });
+});
+
+describe("team sign-in pages", () => {
+  it("offers another account only when the viewer is not a member", () => {
+    const member = teamNoAccessPage("acme", "bob", "bob is not a member of acme on GitHub.");
+    expect(member).toContain('href="/auth/logout?next=%2Ft%2Facme"');
+    const app = teamNoAccessPage("acme", "bob", "the GitHub App x is not installed on acme", { installUrl: "https://github.com/apps/x/installations/new" });
+    expect(app).not.toContain("/auth/logout");
+    expect(app).toContain("Another GitHub account does not help");
+    expect(app).toContain('href="https://github.com/apps/x/installations/new"');
+  });
+  it("does not sign in again by itself after sign-out", () => {
+    const out = signedOutPage("/");
+    expect(out).toContain("Signed out");
+    expect(out).toContain('href="/auth/github?next=%2F"');
+    expect(out).not.toContain("http-equiv");
   });
 });

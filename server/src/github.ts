@@ -363,7 +363,7 @@ export async function graphql(env: GitHubEnv, token: string, query: string, vari
 // The installation token of an organization that installed the App.
 export async function orgToken(env: GitHubEnv, org: string): Promise<string> {
   const id = (await installations(env)).get(org.toLowerCase());
-  if (!id) throw new NoAccess(`the tokstats.dev GitHub App is not installed on ${org}`);
+  if (!id) throw new NoAccess(`the GitHub App${env.GITHUB_APP_SLUG ? ` ${env.GITHUB_APP_SLUG}` : ""} is not installed on ${org}`);
   return installationToken(env, id);
 }
 

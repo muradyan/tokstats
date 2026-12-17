@@ -24,7 +24,7 @@ import {
   prOwner,
 } from "./github";
 import { CaseInput, CaseStudy, Effort, MAX_CASES, checkCases } from "./cases";
-import { TeamLive, appPage, homePage, notFoundPage, privacyPage, profilePage, teamNoAccessPage, teamScreenPage } from "./page";
+import { TeamLive, appPage, homePage, notFoundPage, privacyPage, profilePage, signedOutPage, teamNoAccessPage, teamScreenPage } from "./page";
 import { Profile, PrState, computeProfile } from "./profile";
 import { BadRow, DayRow, MAX_ROWS, PR_URL, checkRow } from "./rows";
 import {
@@ -968,7 +968,7 @@ async function teamPage(req: Request, env: Env, org: string, self?: string): Pro
       return pageResponse(teamNoAccessPage(t.login, v.login, `${v.login} is not a member of ${t.login} on GitHub.`), 403);
     }
   } catch (e) {
-    if (e instanceof NoAccess) return pageResponse(teamNoAccessPage(t.login, v.login, e.message), 403);
+    if (e instanceof NoAccess) return pageResponse(teamNoAccessPage(t.login, v.login, e.message, { installUrl: installUrl(env) }), 403);
     throw e;
   }
   return renderTeam(env, t, v.login);
@@ -1008,7 +1008,8 @@ async function authLogout(req: Request, url: URL, env: Env): Promise<Response> {
   const token = cookie(req, SESSION_COOKIE);
   if (token) await env.DB.prepare("DELETE FROM sessions WHERE hash = ?").bind(await sha256(token)).run();
   const next = url.searchParams.get("next") ?? "";
-  return redirect(NEXT.test(next) ? next : "/", [setCookie(SESSION_COOKIE, "", 0)]);
+  // A page, not a redirect to the team page: that would sign in again at once (see signedOutPage).
+  return pageResponse(signedOutPage(NEXT.test(next) ? next : "/"), 200, { "Set-Cookie": setCookie(SESSION_COOKIE, "", 0) });
 }
 
 // Each hour: update the team pages (current week, open PRs, one missing earlier week).
